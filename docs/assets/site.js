@@ -52,6 +52,7 @@ function buildToc() {
     return
   }
   const anchors = [...headings].map((heading) => heading.parentElement.id ? heading.parentElement : heading)
+  const links = new Map()
   for (const [index, heading] of [...headings].entries()) {
     const anchor = anchors[index]
     anchor.id ||= slugOf(heading.textContent)
@@ -62,15 +63,18 @@ function buildToc() {
     link.textContent = heading.textContent
     item.appendChild(link)
     list.appendChild(item)
+    links.set(anchor, link)
   }
   console.assert(list.children.length >= headings.length, `contents list ${list.children.length} entries for ${headings.length} headings; add one per heading`)
   console.assert(anchors.every((anchor) => anchor.id !== ""), `a heading of ${headings.length} has no id to link to; give each heading text`)
-  const links = new Map([...list.querySelectorAll("a")].map((link) => [link.hash.slice(1), link]))
+  console.assert(links.size === anchors.length, `contents list links ${links.size} of ${anchors.length} headings; link each heading once`)
+  let current
   const observer = new IntersectionObserver((entries) => {
-    for (const entry of entries) {
-      if (!entry.isIntersecting) continue
-      for (const link of links.values()) link.classList.remove("current")
-      links.get(entry.target.id)?.classList.add("current")
+    for (const { isIntersecting, target } of entries) {
+      if (!isIntersecting) continue
+      current?.classList.remove("current")
+      current = links.get(target)
+      current?.classList.add("current")
     }
   }, { rootMargin: SITE.currentHeading })
   for (const anchor of anchors) observer.observe(anchor)
