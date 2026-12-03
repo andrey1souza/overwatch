@@ -56,9 +56,10 @@ local function update_quickfix(is_failed)
   assert(type(is_failed) == 'boolean', ('update_quickfix was given is_failed %s'):format(vim.inspect(is_failed)))
   local lines, names = {}, {}
   for _, run in ipairs(state.runs) do
-    if run.failing_lines then
-      vim.list_extend(lines, run.failing_lines)
-      names[#names + 1] = run.watcher.name
+    local failing, watcher = run.failing_lines, run.watcher
+    if failing then
+      vim.list_extend(lines, failing)
+      names[#names + 1] = watcher.name
     end
   end
   assert(not is_failed or #names > 0, ('is_failed is %s but none of the %d runs holds failing lines (names: %s); deliver sets them first'):format(tostring(is_failed), #state.runs, vim.inspect(names)))
@@ -278,7 +279,8 @@ function M.stop()
   local runs = state.runs
   state.runs = {}
   for _, run in ipairs(runs) do
-    if run.process then run.process:kill(15) end
+    local process = run.process
+    if process then process:kill(15) end
   end
   assert(vim.tbl_isempty(state.runs), ('stop left %d runs'):format(#state.runs))
   assert(M.status() == '', ('stop left the status %q'):format(M.status()))
