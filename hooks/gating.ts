@@ -55,17 +55,24 @@ function unquoted(word: string): string {
 }
 
 /**
- * The simple commands in `text`, each as its words, split at the operators &&, ||, ;, &, |, parentheses, new lines
- * and backticks, which are shell syntax only outside quotes. A quoted string stays one word.
+ * The simple commands in `text`, each as the words of the command that runs, split at the operators &&, ||, ;, &, |,
+ * parentheses, new lines and backticks, which are shell syntax only outside quotes. A quoted string stays one word.
+ * Each command starts past its leading VAR=value assignments, wrappers such as env or sudo, and shell control words
+ * such as if, then, do or !.
  */
 function shellCommands(text: string): string[][] {
   const commands: string[][] = [[]]
   for (const found of text.matchAll(SHELL_TOKEN)) {
-    if (found[1] !== undefined) commands.push([])
-    else commands[commands.length - 1]!.push(unquoted(found[2] ?? ''))
+    if (found[1] !== undefined) {
+      commands.push([])
+      continue
+    }
+    const word = unquoted(found[2] ?? '')
+    const current = commands[commands.length - 1]!
+    if (current.length > 0 || !isPrefix(word)) current.push(word)
   }
   const kept = commands.filter(words => words.length > 0)
-  assert(kept.every(words => words.length > 0), `commands ${JSON.stringify(kept)} include an empty one; drop empty commands`)
+  assert(kept.every(words => !isPrefix(words[0]!)), `commands ${JSON.stringify(kept)} start with a prefix; skip prefixes before the command`)
   assert(kept.length <= text.length + 1, `${kept.length} commands from ${text.length} characters; split each operator once`)
   return kept
 }
@@ -79,19 +86,6 @@ function isPrefix(word: string): boolean {
   assert(!prefix || word !== '', `the empty word ${JSON.stringify(word)} counted as a prefix (${prefix}); skip empty words before asking`)
   assert(!prefix || ASSIGNMENT.test(word) || WRAPPERS.has(word) || CONTROL_WORDS.has(word), `${JSON.stringify(word)} counted as a prefix of no kind`)
   return prefix
-}
-
-/**
- * The index in `words` of the command that runs: past leading VAR=value assignments, wrappers such as env or sudo, and
- * shell control words such as if, then, do or !.
- */
-function commandStart(words: readonly string[]): number {
-  let index = 0
-  while (index < words.length && isPrefix(words[index]!)) index++
-  const rest = words.slice(index)
-  assert(index >= 0 && index <= words.length, `index ${index} is outside the ${words.length} words; stop at the end`)
-  assert(rest.length === 0 || !isPrefix(rest[0]!), `${JSON.stringify(rest.slice(0, 1))} is a prefix, not the command`)
-  return index
 }
 
 /** The script a shell command runs with -c, as in bash -lc 'git merge x'; undefined when `words` are no shell with -c. */
@@ -141,8 +135,7 @@ export function bringsInFiles(command: string): boolean {
   for (let depth = 0; depth < SCRIPT_DEPTH; depth++) {
     const nested: string[] = []
     for (const script of scripts) {
-      for (const all of shellCommands(script)) {
-        const words = all.slice(commandStart(all))
+      for (const words of shellCommands(script)) {
         const inner = shellScript(words)
         if (inner !== undefined) nested.push(inner)
         found = found || FILE_BRINGING.has(gitSubcommand(words) ?? '') || GH_FILE_BRINGING.has(ghSubcommand(words) ?? '')
@@ -159,13 +152,14 @@ export function bringsInFiles(command: string): boolean {
 export function protectedChecks(tool: string, input: object, policy: GatePolicy): string[] | undefined {
   const command = commandOf(input)
   const names = new Set<string>()
+  const wanted = tool.toLowerCase()
   let matched = false
-  for (const action of policy.protected_actions ?? []) {
-    if (action.tool.toLowerCase() !== tool.toLowerCase()) continue
-    if (action.command !== undefined && !new RegExp(action.command).test(command)) continue
+  for (const { tool: actionTool, command: pattern, checks } of policy.protected_actions ?? []) {
+    if (actionTool.toLowerCase() !== wanted) continue
+    if (pattern !== undefined && !new RegExp(pattern).test(command)) continue
     matched = true
-    if (!action.checks?.length) return []
-    for (const name of action.checks) names.add(name)
+    if (!checks?.length) return []
+    for (const name of checks) names.add(name)
   }
   assert(matched || names.size === 0, `no action protects ${tool} yet it selected checks ${[...names]}; select only from matching actions`)
   assert([...names].every(name => name !== ''), `${tool} selected an unnamed check from ${[...names]}; name each check in .overwatch.json`)

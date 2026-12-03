@@ -322,6 +322,20 @@ export function lastBuild({ name, summary }: Watcher, output: string): { complet
   return { complete, remaining: clean.slice(end), text: clean.slice(start) }
 }
 
+/**
+ * The report in the complete lines of a watcher's streamed `output`, and the output to keep once it is read: what
+ * follows its last build. A transport chunk can stop in the middle of a summary line, so a partial last line waits.
+ */
+export function readStreamed(watcher: Watcher, output: string): { report?: Report; rest: string } {
+  const end = output.lastIndexOf('\n') + 1
+  const lines = output.slice(0, end)
+  const report = readReport(watcher, lines)
+  const rest = report === undefined ? output : lastBuild(watcher, lines).remaining + output.slice(end)
+  assert(lines === '' || lines.endsWith('\n'), `${watcher.name}'s complete lines end in ${JSON.stringify(lines.slice(-1))}; cut after the last new line`)
+  assert(rest.length <= output.length, `${watcher.name}'s output grew from ${output.length} to ${rest.length} characters after its report; keep only what follows the last build`)
+  return { report, rest }
+}
+
 /** A watcher's command as one line, its watch command unless argv is given. */
 export function commandLine(watcher: Watcher, argv: readonly string[] = watcher.argv ?? watcher.baseline ?? []): string {
   const words = argv.map(shellWord)

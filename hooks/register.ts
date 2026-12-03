@@ -7,8 +7,8 @@ import {
   exitMessage,
   gaveUpMessage,
   languageOf,
-  lastBuild,
   readReport,
+  readStreamed,
   type Watcher,
 } from './watchers'
 import { repositoryOf, COMMIT, commitOf, isCommitted, findIn } from './project'
@@ -127,13 +127,9 @@ async function watch($: EngineInterface, run: Run): Promise<Ending | undefined> 
       output += text
       flush?.cancel()
       flush = $.clock.after(QUIET_MS, () => {
-        // A transport chunk can stop in the middle of a summary line.
-        const end = output.lastIndexOf('\n') + 1
-        const lines = output.slice(0, end)
-        const report = readReport(watcher, lines)
-        if (report === undefined) return
-        output = lastBuild(watcher, lines).remaining + output.slice(end)
-        void deliver($, run, report)
+        const { report, rest } = readStreamed(watcher, output)
+        output = rest
+        if (report !== undefined) void deliver($, run, report)
       })
     }
     flush?.cancel()

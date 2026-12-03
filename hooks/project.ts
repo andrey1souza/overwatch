@@ -31,14 +31,14 @@ export async function realPath($: EngineInterface, path: string): Promise<string
 
 /** The real path of the git repository holding `dir`, the nearest directory with a `.git`; undefined outside one. */
 export async function repositoryOf($: EngineInterface, dir: string): Promise<string | undefined> {
-  let at = (await realPath($, dir)).replace(/\/$/, '')
-  // Each step drops the last part of the path, so this ends by the root at most.
-  while (!(await $.fs.exists(`${at}/.git`))) {
-    if (at === '') return undefined
-    const parent = at.slice(0, at.lastIndexOf('/'))
-    assert(parent.length < at.length, `the parent of ${at} is ${parent}; each step must climb one directory`)
-    at = parent
-  }
+  const parts = (await realPath($, dir)).replace(/\/$/, '').split('/')
+  // The directory and each of its parents, nearest first, looked at all at once.
+  const ancestors = parts.map((_, dropped) => parts.slice(0, parts.length - dropped).join('/'))
+  const held = await Promise.all(ancestors.map(at => $.fs.exists(`${at}/.git`)))
+  const nearest = held.indexOf(true)
+  if (nearest < 0) return undefined
+  const at = ancestors[nearest]!
+  assert(ancestors.every((ancestor, index) => index === 0 || ancestor.length < ancestors[index - 1]!.length), `ancestors ${JSON.stringify(ancestors)} of ${dir} do not climb one directory a step`)
   const root = at === '' ? '/' : at
   assert(root.startsWith('/') || !dir.startsWith('/'), `repository ${root} of ${dir} is not an absolute path`)
   return root
