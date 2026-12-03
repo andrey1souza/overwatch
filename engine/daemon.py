@@ -196,6 +196,7 @@ class Daemon:
         sample = min([TICK_SECONDS, *(settle / 4 for settle in settles)])
         settled: set[int] = set()
         timed_out: set[int] = set()
+        count = len(watchings)
         for _ in range(int((longest + max(settles, default=0.0)) / sample) + 2):
             time.sleep(sample)
             # A client waiting here is still asking, so the daemon does not stop for want of one.
@@ -209,7 +210,7 @@ class Daemon:
                     settled.add(index)
                 elif now - asked >= seconds_of(each.watcher, "timeout", COMMAND_TIMEOUT):
                     timed_out.add(index)
-            if len(settled) + len(timed_out) == len(watchings):
+            if len(settled) + len(timed_out) == count:
                 break
         assert len(settled) + len(timed_out) == len(watchings), f"stopped waiting with {len(watchings) - len(settled) - len(timed_out)} watchers neither settled nor timed out"
         return timed_out
@@ -290,10 +291,11 @@ def ask(project: Path, root: Path, request: dict[str, object]) -> dict[str, obje
     assert isinstance(request, dict) and "op" in request, f"request {request!r} names no op; ask for one"
     path = socket_path(project, root)
     started = False
+    address = str(path)
     for _ in range(int(START_SECONDS / TICK_SECONDS) + 1):
         try:
             with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.connect(str(path))
+                client.connect(address)
                 client.sendall(json.dumps(request).encode() + b"\n")
                 reply = json.loads(client.makefile("rb").readline())
             assert isinstance(reply, dict), f"the daemon at {path} replied {reply!r}, not an object"

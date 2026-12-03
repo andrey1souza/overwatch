@@ -107,10 +107,11 @@ def triage(checks: tuple[Check, ...], check: str = "", match: str = "") -> Triag
     """The checks whose name, sub-project or command contain check, and their issues that contain match, both
     ignoring case and in inventory order."""
     groups, issues = [], []
+    wanted_check, wanted_issue = check.casefold(), match.casefold()
     for entry in checks:
-        if check.casefold() not in f"{entry.name} {entry.dir or ''} {entry.command}".casefold():
+        if wanted_check not in " ".join((entry.name, entry.dir or "", entry.command)).casefold():
             continue
-        selected = [name for name in entry.issues if match.casefold() in name.casefold()]
+        selected = [name for name in entry.issues if wanted_issue in name.casefold()]
         if selected:
             groups.append(Group(entry.name, entry.dir, len(selected), entry.log))
             issues.extend(Issue(entry.name, entry.dir, name, entry.log) for name in selected)

@@ -124,8 +124,10 @@ def transcript_paths(root: Path, project: str) -> Iterator[Path]:
     """The session transcripts under root whose project folder contains project."""
     if not root.is_dir():
         raise TimingError(f"{root} holds no transcripts; pass --transcripts with Claude Code's projects folder")
-    for path in sorted(root.glob("*/*.jsonl")):
-        if project in path.parent.name:
+    for folder in sorted(root.iterdir()):
+        if project not in folder.name:
+            continue
+        for path in sorted(folder.glob("*.jsonl")):
             assert path.suffix == ".jsonl", f"{path} is not a transcript; glob only .jsonl files"
             assert path.is_relative_to(root), f"{path} is outside {root}; glob within it"
             yield path

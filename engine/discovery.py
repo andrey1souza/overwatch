@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Iterator
 from pathlib import Path, PurePosixPath
 import re
 from typing import Any, Required, TypedDict
@@ -215,6 +216,24 @@ def first_present(alternatives: list[Watcher], directory: Path) -> Watcher | Non
     return present
 
 
+def child_directories(cwd: Path, parent: str) -> Iterator[str]:
+    """The directories directly in parent, a sub-project of cwd, as POSIX paths relative to cwd: none when parent
+    cannot be listed, and none hidden or in SEARCH_SKIP. Links are not followed."""
+    try:
+        entries = os.scandir(subproject(cwd, parent))
+    except OSError:
+        return
+    depth = parent.count("/") + 1 if parent else 0
+    with entries:
+        for entry in entries:
+            name = entry.name
+            if entry.is_dir(follow_symlinks=False) and not name.startswith(".") and name not in SEARCH_SKIP:
+                relative = PurePosixPath(parent, name).as_posix()
+                assert relative.count("/") == depth, f"{name} in {parent or 'the root'} became {relative}, not {depth} levels down; join one part"
+                assert relative.rpartition("/")[2] == name, f"{name} in {parent or 'the root'} became {relative}; keep the entry's name last"
+                yield relative
+
+
 def find_subprojects(cwd: Path) -> list[str]:
     """The directories SEARCH_DEPTH levels down, relative to cwd as POSIX paths, nearest and then alphabetically
     first. Links are not followed, so a link to a directory is not searched on any platform."""
@@ -223,13 +242,7 @@ def find_subprojects(cwd: Path) -> list[str]:
     for _ in range(SEARCH_DEPTH):
         level: list[str] = []
         for parent in parents:
-            try:
-                entries = list(os.scandir(subproject(cwd, parent)))
-            except OSError:
-                continue
-            for entry in entries:
-                if entry.is_dir(follow_symlinks=False) and not entry.name.startswith(".") and entry.name not in SEARCH_SKIP:
-                    level.append(PurePosixPath(parent, entry.name).as_posix())
+            level.extend(child_directories(cwd, parent))
         level.sort()
         found.extend(level)
         parents = level
@@ -301,7 +314,7 @@ def find_watchers(cwd: Path) -> list[Watcher]:
     for checker in CHECKERS:
         configured = configure(checker, override)
         if configured is not None and on_path(checker["marker"]):
-            found.append(dict(configured))
+            found.append(configured)
     assert all("name" in watcher for watcher in found), f"found {found} with an unnamed watcher; give every watcher a name in watchers.json"
     keys = [key_of(watcher["name"], watcher.get("dir")) for watcher in found]
     assert len(set(keys)) == len(found), f"found {keys} in {cwd}; add each checker only when no watcher has its name"
