@@ -95,7 +95,7 @@ jobs:
 
       - name: Install Neovim
         run: |
-          curl -sSfL https://github.com/neovim/neovim/releases/download/v0.11.4/nvim-linux-x86_64.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          curl -sSfL https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-linux-x86_64.tar.gz | tar -xz -C "$RUNNER_TEMP"
           echo "$RUNNER_TEMP/nvim-linux-x86_64/bin" >> "$GITHUB_PATH"
 
       - name: Test the Neovim plugin

@@ -45,7 +45,7 @@ jobs:
 
       - name: Verify editor integration contracts
         run: |
-          curl -sSfL https://github.com/neovim/neovim/releases/download/v0.11.4/nvim-linux-x86_64.tar.gz | tar -xz -C "$RUNNER_TEMP"
+          curl -sSfL https://github.com/neovim/neovim/releases/download/v0.13.0/nvim-linux-x86_64.tar.gz | tar -xz -C "$RUNNER_TEMP"
           "$RUNNER_TEMP/nvim-linux-x86_64/bin/nvim" --headless -l tests/integration_contract_spec.lua
 
       # Pages come from the README, spec guide, and executable scenario/contract fixtures.
