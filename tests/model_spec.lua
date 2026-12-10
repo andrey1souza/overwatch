@@ -5,6 +5,14 @@ package.path = root .. '/tests/?.lua;' .. package.path
 local overwatch = require('overwatch')
 local fake = require('fake_editor')
 local traces = vim.json.decode(table.concat(vim.fn.readfile(root .. '/tests/fixtures/model-traces.json'), '\n'))
+for _, walk in ipairs(vim.json.decode(table.concat(vim.fn.readfile(root .. '/tests/fixtures/model-walks.json'), '\n'))) do
+  walk.is_walk = true
+  traces[#traces + 1] = walk
+end
+local MODEL_TIMEOUT_TICKS = 2
+local TICK_SECONDS = 30
+local MS_PER_SECOND = 1000
+local replayed, total = 0, 0
 fake.install()
 
 --- What zig prints for one of the model's build events: the failures of the workspace's version, then the summary,
@@ -26,9 +34,44 @@ local function check_status(trace, event, expected)
   local status = overwatch.status()
   local where = trace.name .. ': ' .. event .. ': ' .. status
   assert((status:find(' ✗ ', 1, true) ~= nil) == (#expected.failures > 0), where)
-  assert(status:match(': ([ab])') == expected.failures[1], where)
+  assert(status:match(': (%a+)') == expected.failures[1], where)
   local more = status:match('%+(%d+) more$')
   assert((more and tonumber(more, 10) or 0) == math.max(0, #expected.failures - 1), where)
+end
+
+--- Has zig print what event stands for, and gives the partial event that came last.
+local function print_build(trace, event, version, partial)
+  local stale = event:match('^Build@(%d+)$')
+  local build = event == 'Build' or stale
+  if not (build or event == 'Partial' or event == 'PartialSummary') then return partial end
+  local at = stale and tonumber(stale, 10) + 1 or version
+  fake.children.zig.output(nil, build_text(trace.truth[at], build and 'Build' or event, partial))
+  return build and '' or event
+end
+
+--- Runs the callback of timer as the editor would once its delay passed; why says what the replay needed it for.
+local function fire(timer, why)
+  assert(timer.callback, why)
+  local callback = timer.callback
+  timer.callback = nil
+  callback()
+end
+
+--- The model's clock: a tick is the timeout's share of the time, and its timeout is the plugin's check deadline.
+local function pass_time(event)
+  if event == 'Tick' then fake.now = fake.now + TICK_SECONDS * MS_PER_SECOND end
+  if event ~= 'Timeout' then return end
+  local clock = fake.timers[1]
+  fake.now = clock.due or fake.now
+  fire(clock, 'the model times out a check the plugin has no clock running for')
+end
+
+--- The watch command's compiler works for a second, as sampling shows after a first reading for it to compare with.
+local function work()
+  fake.sample()
+  fake.cpu_seconds = fake.cpu_seconds + 1
+  fake.sample()
+  assert(fake.cpu_seconds > 0, ('the compiler used %s seconds of CPU'):format(fake.cpu_seconds))
 end
 
 local function replay_model(trace)
@@ -36,24 +79,27 @@ local function replay_model(trace)
   local directory = vim.fn.tempname()
   vim.fn.mkdir(directory, 'p')
   vim.fn.writefile({}, directory .. '/build.zig')
+  vim.fn.writefile({ vim.json.encode({ timeout = MODEL_TIMEOUT_TICKS * TICK_SECONDS }) }, directory .. '/.overwatch.json')
   local version, partial = 1, ''
+  if trace.is_walk then total = total + #trace.events end
   overwatch.start(directory)
   local ok, err = pcall(function()
     for index, event in ipairs(trace.events) do
       -- Another process's save is a new version too; the editor sees it like any other.
       if event == 'Edit' or event == 'Move' or event == 'Outside' then version = version + 1 end
-      if event == 'Build' or event == 'Partial' or event == 'PartialSummary' then
-        fake.children.zig.output(nil, build_text(trace.truth[version], event, partial))
-        partial = event == 'Build' and '' or event
+      if event == 'Edit' then overwatch.changed() end
+      if event == 'Quiet' then
+        local quiet = fake.timers[2]
+        if quiet.callback then fire(quiet, 'the quiet timer was pending') end
+        work()
       end
+      partial = print_build(trace, event, version, partial)
       if event == 'Read' or event == 'Poll' then
-        local timer = fake.timers[#fake.timers]
-        assert(timer.callback, 'model read has no output callback')
-        local callback = timer.callback
-        timer.callback = nil
-        callback()
+        fire(fake.timers[#fake.timers], 'model read has no output callback')
       end
+      pass_time(event)
       check_status(trace, event, trace.expected[index + 1])
+      if trace.is_walk then replayed = replayed + 1 end
     end
   end)
   overwatch.stop()
@@ -68,4 +114,5 @@ for _, trace in ipairs(traces) do
 end
 fake.restore()
 print(('%d Neovim model traces, %d failures'):format(#traces, failures))
+print(('walk steps replayed: %d/%d'):format(replayed, total))
 assert(failures == 0, ('%d of %d Neovim model traces failed'):format(failures, #traces))

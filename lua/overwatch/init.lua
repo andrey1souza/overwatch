@@ -4,6 +4,7 @@ local M = {}
 
 local discovery = require('overwatch.discovery')
 local reading = require('overwatch.reading')
+local activity = require('overwatch.activity')
 
 M.OVERRIDE_PATH = discovery.OVERRIDE_PATH
 M.WATCHERS = discovery.WATCHERS
@@ -14,6 +15,10 @@ M.read_report = reading.read_report
 M.status_line = reading.status_line
 
 local QUIET_MS = 400
+
+local CHECK_TIMEOUT_SECONDS = 540
+local MS_PER_SECOND = 1000
+local TIMED_OUT = 'timeout'
 
 -- A watcher that ends within this long of its start counts as a quick exit and waits before it restarts: this long
 -- after the first, doubling after each further one. After GIVE_UP_AFTER in a row, only :OverwatchStart restarts it.
@@ -94,6 +99,82 @@ local function command_line(argv)
   return line
 end
 
+--- The report of a check that outlived its timeout.
+local function timeout_report(run, argv)
+  local seconds = run.watcher.timeout or CHECK_TIMEOUT_SECONDS
+  local report = {
+    summary = ('timed out after %gs'):format(seconds),
+    is_failed = true,
+    text = ('%s did not report within %gs'):format(command_line(argv), seconds),
+    failures = { TIMED_OUT },
+  }
+  assert(report.failures[1] == TIMED_OUT and #report.failures == 1, ('a timeout report names %s alone'):format(TIMED_OUT))
+  assert(vim.startswith(report.text, command_line(argv)), ('the timeout report %q does not name its command'):format(report.text))
+  return report
+end
+
+--- Waits for the editor to go quiet after a change, then marks the run due to start its clock at the next work.
+local function arm_due(run)
+  assert(run.quiet ~= nil, ('%s has no quiet timer; start gives each run one'):format(run.watcher.name))
+  run.quiet:stop()
+  run.quiet:start(QUIET_MS, 0, vim.schedule_wrap(function() run.is_due = true end))
+  assert(not run.is_due or run.quiet ~= nil, ('%s is due with no quiet timer'):format(run.watcher.name))
+end
+
+--- Starts the run's clock over: when its timeout passes with no report, on_timeout runs.
+local function start_clock(run, on_timeout)
+  assert(type(on_timeout) == 'function', ('%s was given no timeout callback'):format(run.watcher.name))
+  assert(run.clock ~= nil, ('%s has no clock; start gives each run one'):format(run.watcher.name))
+  local seconds = run.watcher.timeout or CHECK_TIMEOUT_SECONDS
+  assert(type(seconds) == 'number' and seconds > 0, ('%s has timeout %s; it is a positive number of seconds'):format(run.watcher.name, tostring(seconds)))
+  run.is_timing = true
+  run.clock:start(seconds * MS_PER_SECOND, 0, vim.schedule_wrap(function()
+    if not is_running(run) then return end
+    run.is_timing = false
+    on_timeout()
+  end))
+  assert(run.is_timing, ('%s started its clock and is not timing'):format(run.watcher.name))
+end
+
+--- Stops the run's clock, and forgets a change that was waiting for work to show its run began.
+local function stop_clock(run)
+  assert(run.clock ~= nil, ('%s has no clock to stop'):format(run.watcher.name))
+  run.clock:stop()
+  run.is_timing, run.is_due = false, false
+  assert(not run.is_timing and not run.is_due, ('%s is still timing after its clock stopped'):format(run.watcher.name))
+end
+
+--- Starts the clock when the watch command's work shows a run began: the first work with no clock running, or the
+--- first after a change has gone quiet. A change nobody told the plugin of shows as work alone.
+local function work_seen(run)
+  assert(run.time_out ~= nil, ('%s saw work with no watch command running'):format(run.watcher.name))
+  if not run.is_timing or run.is_due then
+    run.is_due = false
+    start_clock(run, run.time_out)
+  end
+  assert(run.is_timing, ('%s saw work and is not timing'):format(run.watcher.name))
+end
+
+--- Reads the process table each SAMPLE_MS, and calls work_seen when a process below pid gained enough CPU time.
+local function track_work(run, pid)
+  assert(type(pid) == 'number' and pid > 0, ('%s has pid %s; track the positive pid vim.system gave'):format(run.watcher.name, vim.inspect(pid)))
+  run.cpu = nil
+  run.sampler:start(activity.SAMPLE_MS, activity.SAMPLE_MS, vim.schedule_wrap(function()
+    if not is_running(run) then return end
+    local ok = pcall(vim.system, activity.PROCESS_TABLE, { text = true }, function(result)
+      vim.schedule(function()
+        if not is_running(run) or run.time_out == nil then return end
+        local after = activity.cpu_of_tree(result.stdout or '', pid)
+        local before = run.cpu
+        run.cpu = after
+        if before ~= nil and activity.did_work(before, after) then work_seen(run) end
+      end)
+    end)
+    if not ok then run.sampler:stop() end
+  end))
+  assert(run.sampler ~= nil, ('%s tracks pid %d with no sampler'):format(run.watcher.name, pid))
+end
+
 --- Tells the user a command gave no result, with the last lines it printed.
 local function report_broken(run, argv, why, output)
   assert(type(output) == 'string', ('report_broken was given %s output for %s'):format(type(output), run.watcher.name))
@@ -129,12 +210,13 @@ end
 --- Runs a command to its end and reports what it printed, unless it was stopped for a newer run first.
 local function run_once(run, argv, done, is_stale)
   assert(type(done) == 'function', ('run_once for %s was given no done callback'):format(run.watcher.name))
-  local output = ''
+  local output, is_expired = '', false
   local process = spawn(run, argv, function(data) output = output .. data end, function(result)
     assert(type(result.code) == 'number', ('%s ended with exit code %s'):format(command_line(argv), tostring(result.code)))
     run.process = nil
     if not is_running(run) then return end
-    if not (is_stale and is_stale()) then
+    stop_clock(run)
+    if not is_expired and not (is_stale and is_stale()) then
       local report = M.read_report(run.watcher, output, result.code)
       if report then
         deliver(run, report)
@@ -144,7 +226,15 @@ local function run_once(run, argv, done, is_stale)
     end
     done()
   end)
-  if process == nil then done() end
+  if process == nil then
+    done()
+    return
+  end
+  start_clock(run, function()
+    is_expired = true
+    process:kill(15)
+    if not (is_stale and is_stale()) then deliver(run, timeout_report(run, argv)) end
+  end)
 end
 
 --- Reruns the suite once saves go quiet, one run at a time. A save made while it runs stops that run, whose result
@@ -196,17 +286,38 @@ local function restart(run, started_at, what, output)
   end, delay)
 end
 
---- Delivers the latest complete build in what the watch command has printed, keeping what no summary ends yet.
-local function flush_builds(run, printed)
-  if not is_running(run) then return end
+--- Takes the report of the latest complete build out of what the watch command has printed, keeping what no summary
+--- ends yet; nil when no build is complete.
+local function take_build(run, printed)
   local before = #printed.output
   local lines = printed.output:match('^(.*\n)') or ''
   local report = M.read_report(run.watcher, lines)
-  if report == nil then return end
+  if report == nil then return nil end
   local _, remaining = M.last_build(run.watcher, lines)
   assert(#remaining <= #lines, ('%s left %d bytes unread of the %d it read'):format(run.watcher.name, #remaining, #lines))
   printed.output = remaining .. printed.output:sub(#lines + 1)
   assert(#printed.output <= before, ('flushing %s grew its output from %d to %d bytes'):format(run.watcher.name, before, #printed.output))
+  return report
+end
+
+--- Whether what the watch command has printed ends a build with its summary.
+local function has_build(run, printed)
+  assert(type(printed.output) == 'string', ('%s printed %s, not text'):format(run.watcher.name, type(printed.output)))
+  local lines = printed.output:match('^(.*\n)') or ''
+  local is_complete = M.read_report(run.watcher, lines) ~= nil
+  assert(not is_complete or #lines > 0, ('%s has a build in no complete line'):format(run.watcher.name))
+  return is_complete
+end
+
+--- Delivers the latest complete build in what the watch command has printed, or the timeout that came after it.
+local function flush_builds(run, printed)
+  assert(type(printed.output) == 'string', ('%s printed %s, not text'):format(run.watcher.name, type(printed.output)))
+  assert(type(printed.is_timed_out) == 'boolean', ('%s has timed-out flag %s'):format(run.watcher.name, vim.inspect(printed.is_timed_out)))
+  if not is_running(run) then return end
+  local report = take_build(run, printed)
+  if report == nil and printed.is_timed_out then report = timeout_report(run, run.watcher.argv) end
+  if report == nil then return end
+  printed.is_timed_out = false
   deliver(run, report)
 end
 
@@ -214,23 +325,45 @@ end
 local function watch(run)
   local watcher = run.watcher
   assert(type(watcher.argv) == 'table' and #watcher.argv > 0, ('%s has no watch command to run'):format(watcher.name))
-  local printed, recent, flush = { output = '' }, '', vim.uv.new_timer()
+  local printed, recent, flush = { output = '', is_timed_out = false }, '', vim.uv.new_timer()
   local started_at = vim.uv.now()
+  local function flush_soon()
+    assert(not flush:is_closing(), ('%s delivers builds on a closed timer'):format(watcher.name))
+    flush:start(QUIET_MS, 0, vim.schedule_wrap(function() flush_builds(run, printed) end))
+    assert(type(printed.output) == 'string', ('%s printed %s, not text'):format(watcher.name, type(printed.output)))
+  end
+  local function time_out()
+    assert(run.process ~= nil, ('%s timed out with no watch command running'):format(watcher.name))
+    take_build(run, printed)
+    printed.is_timed_out = true
+    flush_soon()
+    assert(printed.is_timed_out, ('%s lost its timeout before it was delivered'):format(watcher.name))
+  end
   set_status(run, ('overwatch %s: starting %s'):format(watcher.name, command_line(watcher.argv)))
   local process = spawn(run, watcher.argv, function(data)
     if not is_running(run) then return end
     printed.output, recent = printed.output .. data, (recent .. data):sub(-4000)
-    flush:start(QUIET_MS, 0, vim.schedule_wrap(function() flush_builds(run, printed) end))
+    if has_build(run, printed) then stop_clock(run) end
+    flush_soon()
   end, function(result)
     flush:stop()
     if not is_running(run) then return end
+    stop_clock(run)
+    run.sampler:stop()
+    run.time_out = nil
     run.process = nil
     local report = M.read_report(watcher, printed.output)
     if report then deliver(run, report) end
     restart(run, started_at, ('exited with code %d'):format(result.code), recent)
   end)
   assert(process == nil or run.process == process, ('%s started a process spawn did not record'):format(watcher.name))
-  if process == nil then restart(run, started_at, 'could not start', '') end
+  if process == nil then
+    restart(run, started_at, 'could not start', '')
+  else
+    run.time_out = time_out
+    start_clock(run, time_out)
+    track_work(run, process.pid)
+  end
 end
 
 --- Once the full suite has run: the watch command, or the suite again after each save.
@@ -266,6 +399,7 @@ function M.start(cwd)
   local found = M.find_watchers(state.cwd)
   for index, watcher in ipairs(found) do
     state.runs[index] = { index = index, watcher = watcher, status = '', was_failing = false, quick_exits = 0, begin_again = begin }
+    for _, timer in ipairs({ 'clock', 'quiet', 'sampler' }) do state.runs[index][timer] = vim.uv.new_timer() end
   end
   assert(#state.runs == #found, ('%d runs for the %d watchers of %s'):format(#state.runs, #found, state.cwd))
   for _, run in ipairs(state.runs) do
@@ -281,6 +415,10 @@ function M.stop()
   for _, run in ipairs(runs) do
     local process = run.process
     if process then process:kill(15) end
+    for _, timer in ipairs({ run.clock, run.quiet, run.sampler }) do
+      timer:stop()
+      timer:close()
+    end
   end
   assert(vim.tbl_isempty(state.runs), ('stop left %d runs'):format(#state.runs))
   assert(M.status() == '', ('stop left the status %q'):format(M.status()))
@@ -294,6 +432,8 @@ function M.changed()
     if run.rerun then
       run.rerun(QUIET_MS)
       reruns = reruns + 1
+    elseif run.time_out then
+      arm_due(run)
     end
   end
   assert(reruns <= #state.runs, ('%d reruns for %d runs'):format(reruns, #state.runs))

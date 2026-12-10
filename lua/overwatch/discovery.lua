@@ -26,6 +26,14 @@ local function language_of(watcher)
   return language
 end
 
+--- The seconds a setting gives, or nil when it is not a positive number.
+local function seconds_of(setting)
+  local seconds = type(setting) == 'number' and setting > 0 and setting or nil
+  assert(seconds == nil or seconds == setting, ('%s was read as %s seconds'):format(vim.inspect(setting), vim.inspect(seconds)))
+  assert(seconds == nil or seconds > 0, ('%s seconds is not a positive number'):format(vim.inspect(seconds)))
+  return seconds
+end
+
 --- The watcher with the project-wide settings of .overwatch.json, which name, run and judge it in place of its own.
 local function apply_override(watcher, override)
   assert(type(override) == 'table', ('apply_override was given a %s override; pass {} for none'):format(type(override)))
@@ -37,6 +45,7 @@ local function apply_override(watcher, override)
     baseline = override.baseline or watcher.baseline,
     summary = override.summary or watcher.summary,
     failed = override.failed or watcher.failed,
+    timeout = seconds_of(override.timeout) or watcher.timeout,
     result = watcher.result,
     failure = watcher.failure,
     dir = watcher.dir,
@@ -58,6 +67,7 @@ local function configure(watcher, override)
     baseline = settings.baseline or watcher.baseline,
     summary = settings.summary or watcher.summary,
     failed = settings.failed or watcher.failed,
+    timeout = seconds_of(settings.timeout) or watcher.timeout,
   })
   if type(settings.env) == 'table' then configured.env = vim.tbl_extend('force', watcher.env or {}, settings.env) end
   assert(configured.name == watcher.name and configured.marker == watcher.marker, ('configuring %s renamed it %s or moved its marker; settings change only how it runs'):format(watcher.name, configured.name))

@@ -295,5 +295,46 @@ it('a save made while the suite reruns stops that run and starts another', funct
   overwatch.stop()
 end)
 
+it('a suite run that outlives its timeout is stopped and fails as a timeout', function()
+  fake.reset()
+  local timeout = 600
+  local dir = project(vim.fn.tempname(), { name = 'sh', baseline = { 'sh', '-c', 'cat result' }, summary = '^result: .*$', failed = 'FAILED', timeout = timeout })
+  overwatch.start(dir)
+  local clock = fake.timers[1]
+  eq(clock.due, timeout * 1000)
+  run_to_end('sh', 'result: ok\n', 0)
+  eq(overwatch.status(), 'overwatch sh ✓ result: ok')
+  eq(clock.callback, nil)
+  overwatch.changed()
+  fake.flush()
+  eq(clock.due, timeout * 1000)
+  local hung = fake.children.sh
+  fake.now = clock.due
+  clock.callback()
+  eq(hung.killed, 15)
+  eq(overwatch.status(), 'overwatch sh ✗ timed out after 600s: timeout')
+  hung.exit({ code = 143, signal = 15 })
+  fake.flush()
+  eq(overwatch.status(), 'overwatch sh ✗ timed out after 600s: timeout')
+  overwatch.changed()
+  fake.flush()
+  run_to_end('sh', 'result: ok\n', 0)
+  eq(overwatch.status(), 'overwatch sh ✓ result: ok')
+  overwatch.stop()
+end)
+
+it('the tree below the watch command holds its descendants, and a compile is work where a banner is not', function()
+  local activity = require('overwatch.activity')
+  local mac = '    1     0 233:02.71\n  100     1   0:00.04\n  101   100   1:05.50\n  202     1   9:59.99\n'
+  local linux = '    1     0 00:00:09\n  100     1 00:00:00\n  101   100 1-02:03:04\n  202     1 00:09:59\n'
+  eq(activity.cpu_of_tree(mac, 100), { [100] = 0.04, [101] = 65.5 })
+  eq(activity.cpu_of_tree(linux, 100), { [100] = 0, [101] = 93784 })
+  local idle = activity.cpu_of_tree(mac, 100)
+  local banner = vim.tbl_extend('force', idle, { [100] = 0.04 + activity.WORK_SECONDS / 10 })
+  local compile = vim.tbl_extend('force', idle, { [101] = 65.5 + activity.WORK_SECONDS })
+  local started = vim.tbl_extend('force', idle, { [102] = activity.WORK_SECONDS })
+  eq({ activity.did_work(idle, idle), activity.did_work(idle, banner), activity.did_work(idle, compile), activity.did_work(idle, started) }, { false, false, true, true })
+end)
+
 fake.restore()
 runner.finish("Neovim specs")
