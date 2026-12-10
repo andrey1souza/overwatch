@@ -195,6 +195,8 @@ ReadResults ==
 A running turn receives at most one notification before another turn starts.
 An idle agent can receive one queued wakeup. Flush publishes eligible messages;
 TurnCompletes keeps a guarded turn running and permits a clean turn to settle.
+A guarded completion tells the agent its failures as a queued correction
+prompt, so the turn that prompt starts has already been told.
 *)
 Held == IF turn = "running" THEN toldThisTurn ELSE promptQueued \/ ~outbox.waking
 
@@ -222,10 +224,11 @@ WokenTurnStarts == promptQueued /\ TurnStarts
 TurnCompletes ==
     /\ turn = "running"
     /\ IF Guard
-         THEN /\ toldThisTurn' = TRUE /\ knows' = report.failures /\ UNCHANGED <<turn, flush>>
-         ELSE /\ turn' = "idle" /\ flush' = TRUE /\ UNCHANGED <<toldThisTurn, knows>>
+         THEN /\ toldThisTurn' = TRUE /\ promptQueued' = TRUE /\ knows' = report.failures
+              /\ UNCHANGED <<turn, flush>>
+         ELSE /\ turn' = "idle" /\ flush' = TRUE /\ UNCHANGED <<toldThisTurn, promptQueued, knows>>
     /\ UNCHANGED <<truth, head, based, busy, from, quiet, installed, produced, consumed,
-                   pending, report, baseline, wasFailing, outbox, told, promptQueued, elapsed, edited,
+                   pending, report, baseline, wasFailing, outbox, told, elapsed, edited,
                    touched, own>>
 
 (* Section: Allowed executions and fairness
