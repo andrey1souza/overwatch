@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
@@ -41,7 +41,7 @@ class Step:
 
 @dataclass(frozen=True)
 class Event:
-    """One hook event as read_event checked it: the fields overwatch reads, each a string, and the tool's input."""
+    """One hook event as event_from checked it: the fields overwatch reads, each a string, and the tool's input."""
     hook_event_name: str
     session_id: str
     cwd: str
@@ -62,6 +62,20 @@ class Report:
     failures: tuple[str, ...]
     environment: str | None
     text: str
+
+
+# The settled reports of a project's watchers with a watch command, as its daemon gives them.
+Settled = Callable[[], list[Report]]
+
+
+@dataclass(frozen=True)
+class Checking:
+    """How one read of a session's checks gets its reports: step, the tool step it follows; followed, the settled
+    reports a follower got from the daemon, in place of running the checks; and settled, which gives the watchers'
+    settled reports where the daemon itself answers, instead of asking it over its socket."""
+    step: Step = Step()
+    followed: list[Report] | None = None
+    settled: Settled | None = None
 
 
 @dataclass(frozen=True)

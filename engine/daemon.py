@@ -31,16 +31,20 @@ import socketserver
 import sys
 import threading
 import time
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
 from discovery import ConfigurationError, find_watchers, key_of, seconds_of
+from engine import answer_event, event_from
 from sessions import data_root, in_data
 from reading import command_line
 from records import Report, report_from
 from running import COMMAND_TIMEOUT, TimedOut, timed_out_report
 from unix import try_exclusive
 from watching import Watching
+from workspace import repository_of
 
 # How long a daemon waits for its next client before it stops, and how long a client waits for one it started.
 IDLE_SECONDS = 300.0
@@ -68,13 +72,20 @@ def socket_path(project: Path, root: Path) -> Path:
 
 
 class Daemon:
-    """The watchers of one project and when a client last asked about them."""
+    """The watchers of one project, the data directory its sessions' state is kept in, when a client last asked
+    about them, and how many requests it is answering now."""
 
-    def __init__(self, project: Path) -> None:
+    def __init__(self, project: Path, root: Path) -> None:
         assert project.is_dir(), f"the daemon was given {project}, which is not a project directory"
+        assert root.is_absolute() and root.is_dir(), f"the daemon was given data directory {root}; pass what data_root returned"
         self.project = project
-        self.watchings = [Watching(watcher, project) for watcher in find_watchers(project) if watcher.get("argv")]
+        self.root = root
+        # Found when serving starts, by discover, so a project whose watchers cannot be read still gets a daemon.
+        self.watchings: list[Watching] = []
         self.asked = time.monotonic()
+        self.open = 0
+        # Requests are answered on threads of their own, so they count themselves in and out under this lock.
+        self.counting = threading.Lock()
         # Clients ask on threads of their own, so one search for watchers runs at a time and adds each once.
         self.finding = threading.Lock()
         keys = {key_of(each.watcher["name"], each.watcher.get("dir")) for each in self.watchings}
@@ -82,27 +93,82 @@ class Daemon:
 
     def answer(self, request: dict[str, object]) -> dict[str, object]:
         """The reply to one client request: {"op": "latest"} gives every watcher's latest report,
-        {"op": "settled"} gives them once they cover the files as they were when it was asked, and
-        {"op": "changed", "since": N} gives them once settled after the watchers have published more than N reports."""
+        {"op": "settled"} gives them once they cover the files as they were when it was asked,
+        {"op": "changed", "since": N} gives them once settled after the watchers have published more than N reports,
+        and {"op": "event", "event": E} gives the hook output for E, a host's hook event in the project."""
         assert isinstance(request, dict), f"request {request!r} is not a JSON object"
-        self.asked = time.monotonic()
-        op = request.get("op")
-        reply = (self.settled() if op == "settled" else self.changed(request.get("since"), request.get("wait", FOLLOW_SECONDS)) if op == "changed" else
-                 self.reports_reply(self.watchings, set()) if op == "latest" else
-                 {"error": f"unknown request {op!r}; ask for latest, settled or changed"})
-        assert ("reports" in reply) != ("error" in reply), f"the reply {reply!r} to {op!r} gives both or neither of reports and an error"
+        with self.answering():
+            op = request.get("op")
+            reply = (self.settled() if op == "settled" else self.changed(request.get("since"), request.get("wait", FOLLOW_SECONDS)) if op == "changed" else
+                     self.reports_reply(self.watchings, set()) if op == "latest" else self.event(request.get("event")) if op == "event" else
+                     {"error": f"unknown request {op!r}; ask for latest, settled, changed or event"})
+        assert sum(key in reply for key in ("reports", "output", "error")) == 1, f"the reply {reply!r} to {op!r} gives not exactly one of reports, output and an error"
         return reply
+
+    @contextmanager
+    def answering(self) -> Iterator[None]:
+        """Counts a request as open for the block, so the daemon does not stop for want of clients while it answers,
+        and counts it as the latest ask once it is answered."""
+        with self.counting:
+            assert self.open >= 0, f"the daemon counts {self.open} open requests before this one; count each out once"
+            self.open += 1
+            self.asked = time.monotonic()
+        try:
+            yield
+        finally:
+            with self.counting:
+                self.open -= 1
+                self.asked = time.monotonic()
+                assert self.open >= 0, f"the daemon counts {self.open} open requests; count each out once"
+
+    def is_idle(self, idle: float) -> bool:
+        """Whether no request is open and none has been asked for idle seconds."""
+        assert idle > 0, f"idle time {idle} must be positive; give the seconds a daemon may wait for a client"
+        with self.counting:
+            waiting = time.monotonic() - self.asked
+            assert waiting >= 0, f"the daemon was last asked {-waiting}s in the future; read time.monotonic"
+            return self.open == 0 and waiting >= idle
+
+    def event(self, value: object) -> dict[str, object]:
+        """The hook output for value, a host's hook event, answered as the engine answers it, with the reports of the
+        daemon's own watchers; an error for an event that cannot be read or that comes from another project."""
+        assert self.project.is_absolute(), f"the daemon's project {self.project} is relative; resolve it"
+        try:
+            event = event_from(value)
+        except ConfigurationError as error:
+            return {"error": str(error)}
+        project = repository_of(Path(event.cwd).resolve()) if event.cwd else None
+        if project != self.project:
+            return {"error": f"the event is from {event.cwd or 'no directory'}, not {self.project}; send it to its own project's daemon"}
+        output = answer_event(event, self.root, self.settled_reports)
+        assert isinstance(output, dict), f"the engine answered {event.hook_event_name} with {type(output).__name__}, not hook output"
+        return {"output": output}
+
+    def settled_reports(self) -> list[Report]:
+        """Every watcher's settled report, as settled answers a client, or ConfigurationError for why there are none."""
+        reports = self.settle()
+        assert all(isinstance(report, Report) for report in reports), f"settling gave {reports!r}, not reports"
+        assert len(reports) <= len(self.watchings), f"{len(reports)} settled reports from {len(self.watchings)} watchers; give one each at most"
+        return reports
 
     def reports_reply(self, watchings: list[Watching], timed_out: set[int]) -> dict[str, object]:
         """Each of watchings' latest report, leaving out those with none yet, and a timeout report for each index
         in timed_out, as a reply to a client."""
+        reports = [asdict(report) for report in self.latest_reports(watchings, timed_out)]
+        assert all(isinstance(report, dict) for report in reports), f"reports {reports!r} did not become JSON objects"
+        assert len(reports) <= len(watchings), f"{len(reports)} reports from {len(watchings)} watchers; give one each at most"
+        return {"reports": reports, "watchers": len(watchings)}
+
+    def latest_reports(self, watchings: list[Watching], timed_out: set[int]) -> list[Report]:
+        """Each of watchings' latest report, leaving out those with none yet, and a timeout report for each index
+        in timed_out."""
         assert timed_out <= set(range(len(watchings))), f"timed out indexes {sorted(timed_out)} are not among {len(watchings)} watchers"
         latest = [timed_out_report(each.watcher, command_line(each.watcher["argv"]),
                                    TimedOut(command_line(each.watcher["argv"]), seconds_of(each.watcher, "timeout", COMMAND_TIMEOUT), ""))
                   if index in timed_out else each.latest() for index, each in enumerate(watchings)]
-        reports = [asdict(report) for report in latest if report is not None]
+        reports = [report for report in latest if report is not None]
         assert len(reports) <= len(watchings), f"{len(reports)} reports from {len(watchings)} watchers; give one each at most"
-        return {"reports": reports, "watchers": len(watchings)}
+        return reports
 
     def discover(self) -> None:
         """Searches the project for its watchers afresh and starts each with a watch command the daemon lacks, so one
@@ -125,7 +191,7 @@ class Daemon:
         published, the generation to ask after next; after wait seconds with none, at most FOLLOW_SECONDS, a reply
         that nothing changed.
         A watch command that exited is not started again here, as a hook's settled request does that."""
-        assert self.watchings is not None, "changed was asked of a daemon with no watchers list; build it with Daemon(project)"
+        assert self.watchings is not None, "changed was asked of a daemon with no watchers list; build it with Daemon(project, root)"
         if isinstance(since, bool) or not isinstance(since, int) or since < 0:
             return {"error": f"changed was asked since {since!r}; give the generation the last reply gave, or 0"}
         if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 < wait <= FOLLOW_SECONDS:
@@ -146,14 +212,14 @@ class Daemon:
 
     def generation(self) -> int:
         """How many reports the project's watchers have published in all."""
-        assert isinstance(self.watchings, list), f"the daemon's watchers are {self.watchings!r}; build it with Daemon(project)"
+        assert isinstance(self.watchings, list), f"the daemon's watchers are {self.watchings!r}; build it with Daemon(project, root)"
         total = sum(each.published() for each in self.watchings)
         assert total >= 0, f"the watchers have published {total} reports; each counts up from 0"
         return total
 
     def discover_quietly(self) -> str | None:
         """Searches for watchers as discover does; why it could not, instead of raising."""
-        assert self.project is not None, "the daemon has no project; build it with Daemon(project)"
+        assert self.project is not None, "the daemon has no project; build it with Daemon(project, root)"
         try:
             self.discover()
         except ConfigurationError as error:
@@ -162,14 +228,27 @@ class Daemon:
         return None
 
     def settled(self, restart: bool = True) -> dict[str, object]:
+        """The reply settle gives, as latest answers a client, or an error saying why the watchers gave none. restart
+        starts again each watch command that has exited, as a hook asks; a follower does not."""
+        watchers = len(self.watchings)
+        try:
+            reports = self.settle(restart)
+        except ConfigurationError as error:
+            return {"error": str(error)}
+        reply = {"reports": [asdict(report) for report in reports], "watchers": len(self.watchings)}
+        assert len(reports) >= watchers, f"settled with {len(reports)} reports from {watchers} watchers"
+        assert len(reports) <= reply["watchers"], f"settled with {len(reports)} reports from {reply['watchers']} watchers; give one each at most"
+        return reply
+
+    def settle(self, restart: bool = True) -> list[Report]:
         """Waits until each watcher has settled, inactive for its settle time since it was asked with a report, or
-        outlived its timeout, then answers as latest does, with a timeout report for each that timed out, as the
-        model's TimesOut gives; an error when the project's watchers can no longer be read. restart starts again
-        each watch command that has exited, as a hook asks; a follower does not."""
+        outlived its timeout, then gives each one's latest report, a timeout report for each that timed out, as the
+        model's TimesOut gives; ConfigurationError when the project's watchers can no longer be read or one could not
+        start. restart starts again each watch command that has exited."""
         asked = time.monotonic()
         failure = self.discover_quietly()
         if failure is not None:
-            return {"error": failure}
+            raise ConfigurationError(failure)
         watchings = self.watchings
         assert all(each.thread is not None for each in watchings), f"settled was asked before serve started watchers {[each.watcher['name'] for each in watchings if each.thread is None]}"
         for each in watchings:
@@ -178,10 +257,10 @@ class Daemon:
         timed_out = self.wait_until_settled(watchings, asked)
         failures = [failure for failure in (each.cannot_start() for each in watchings) if failure is not None]
         if failures:
-            return {"error": "; ".join(failures)}
-        reply = self.reports_reply(watchings, timed_out)
-        assert len(reply["reports"]) == len(watchings), f"settled with {len(reply['reports'])} reports from {len(watchings)} watchers"
-        return reply
+            raise ConfigurationError("; ".join(failures))
+        reports = self.latest_reports(watchings, timed_out)
+        assert len(reports) == len(watchings), f"settled with {len(reports)} reports from {len(watchings)} watchers"
+        return reports
 
     def wait_until_settled(self, watchings: list[Watching], asked: float) -> set[int]:
         """The indexes in watchings of those that outlived their timeout from asked, once every other one has been
@@ -258,13 +337,15 @@ def serve(project: Path, root: Path, idle: float) -> None:
     os.ftruncate(lock, 0)
     os.write(lock, f"{os.getpid()}\n".encode())
     path.unlink(missing_ok=True)
-    daemon = Daemon(project)
-    for each in daemon.watchings:
-        each.start()
+    daemon = Daemon(project, root)
+    # A project whose watchers cannot be read is served all the same: each request reads them afresh, and says why
+    # they cannot be read when they still cannot.
+    unreadable = daemon.discover_quietly()
+    assert unreadable is not None or all(each.thread is not None for each in daemon.watchings), f"{project}'s watchers were found but not started"
     server = Server(path, daemon)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
-        while time.monotonic() - daemon.asked < idle:
+        while not daemon.is_idle(idle):
             time.sleep(TICK_SECONDS)
     finally:
         server.shutdown()
@@ -314,7 +395,12 @@ def latest(project: Path, root: Path, op: str = "latest") -> list[Report]:
     were when it was asked."""
     assert project.is_absolute(), f"project {project} is relative; resolve it"
     assert op in ("latest", "settled"), f"latest was asked for {op!r}; ask for latest or settled"
-    reply = ask(project, root, {"op": op})
+    return reports_of(ask(project, root, {"op": op}), project)
+
+
+def reports_of(reply: dict[str, object], project: Path) -> list[Report]:
+    """The reports in reply, the daemon's for project, or ConfigurationError with why it gave none."""
+    assert isinstance(reply, dict), f"the daemon for {project} replied {reply!r}, not an object"
     if "error" in reply:
         raise ConfigurationError(f"the overwatch daemon for {project} refused: {reply['error']}")
     reports = [report_from(value) for value in reply.get("reports", [])]

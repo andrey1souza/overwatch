@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
-"""One-shot check runner for Overwatch's coding-agent adapters.
+"""Overwatch's engine for its coding-agent adapters.
 
-Command hooks and in-process plugins call this runner with a Claude-style hook
-event. It checks the git repository holding the event's directory, and nothing
-outside one. It runs one build whenever the workspace changes and caches its
-result for later hooks. A configured watch command is stopped after its first
-complete report. The first result of each check is its baseline: only failures
+Command hooks and in-process plugins run this file with a Claude-style hook
+event on stdin. It hands the event to the daemon of the git repository holding
+the event's directory, starting one when none runs, and prints the daemon's
+answer; an event outside a git repository gets none. The daemon answers with
+process_event: it checks the workspace whenever it changes and keeps the result
+for later hooks. The first result of each check is its baseline: only failures
 it did not have are reported, each once, with the full output in a log file.
 
 It runs on POSIX systems; the calls that need one are in unix.py.
@@ -21,13 +22,13 @@ from pathlib import Path
 import re
 import subprocess
 import sys
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, replace
 from typing import Any
 
 from gating import PolicyError, brings_in_files, protected_checks, read_gate, tool_command
 from triage import InventoryError, parse_check, parse_inventory
-from records import TIMED_OUT, Event, Read, First, Report, Session, State, Step, digest_of
+from records import TIMED_OUT, Checking, Event, Read, First, Report, Session, Settled, State, Step, digest_of
 from sessions import data_root, in_data, load_state, locked, save_state, state_path, touched_path, write_log
 from running import run_persistent_checks
 from messages import SUMMARY_DECORATION, context_output, environment_message, failing_suffix, failure_message, failure_status, gate_reason, is_regression, known_failures, recovery_message, report_key
@@ -45,12 +46,20 @@ PARENT_SECONDS = 5.0
 EVENT_FIELDS = ("hook_event_name", "session_id", "cwd", "tool_name", "integration")
 
 
-def read_event() -> Event:
-    """The hook event on stdin, or ConfigurationError naming the fields that are not strings."""
+def read_value() -> object:
+    """The JSON value on stdin, or ConfigurationError saying why it could not be read."""
     try:
         value = json.load(sys.stdin)
     except (json.JSONDecodeError, OSError) as error:
         raise ConfigurationError(f"could not read the hook event: {error}; send one JSON object on stdin") from error
+    assert value is not sys.stdin, "read_value returned stdin itself; return the JSON value read from it"
+    assert not isinstance(value, bytes), f"read_value returned {type(value).__name__}; json.load gives decoded values"
+    return value
+
+
+def event_from(value: object) -> Event:
+    """The hook event value holds, a JSON object as a host sends it, or ConfigurationError naming the fields that
+    are not strings."""
     if not isinstance(value, dict):
         raise ConfigurationError(f"the hook event was a JSON {type(value).__name__}; send one JSON object on stdin")
     fields = {name: value.get(name) or "" for name in EVENT_FIELDS}
@@ -114,13 +123,14 @@ def gate_reports(current: State, checks: tuple[str, ...] | list[str] | None = No
     return guarded
 
 
-def protected_output(event: Event, cwd: Path, session: Session) -> dict[str, Any]:
+def protected_output(event: Event, cwd: Path, session: Session, settled: Settled | None = None) -> dict[str, Any]:
     """The PreToolUse output: a denial when the tool call is protected and its checks fail, else nothing. Saves the
-    rechecked state in session, keeping what the agent was told, since a tool call tells it nothing."""
+    rechecked state in session, keeping what the agent was told, since a tool call tells it nothing. settled gives
+    the watchers' settled reports where the daemon answers the event."""
     checks = protected_checks(event.tool_name, tool_command(event.tool_input), read_gate(read_override(cwd)))
     if checks is None:
         return {}
-    read = checked_state(session, cwd)
+    read = checked_state(session, cwd, Checking(settled=settled))
     old, current = read.old, read.current
     save_state(session, replace(current, told=old.told))
     reports = gate_reports(current, checks)
@@ -210,10 +220,11 @@ def new_environment(reports: tuple[Report, ...] | list[Report], told: tuple[str,
     return fresh
 
 
-def process_event(event: Event, root: Path) -> dict[str, Any]:
+def process_event(event: Event, root: Path, settled: Settled | None = None) -> dict[str, Any]:
     """The hook output for one event, saving the state it leaves in root. Hooks of one session can run at once, so
     each holds the session's lock from reading the state to saving it: the next one waits, then sees the saved
-    fingerprint and reuses the results instead of running the checks again."""
+    fingerprint and reuses the results instead of running the checks again. settled gives the watchers' settled
+    reports where the daemon answers the event."""
     cwd = repository_of(Path(event.cwd or os.getcwd()).resolve())
     if cwd is None:
         return {}
@@ -229,10 +240,10 @@ def process_event(event: Event, root: Path) -> dict[str, Any]:
             return {}
     with locked(state_path(event, cwd, root), root) as session:
         if event.hook_event_name == "PreToolUse":
-            return protected_output(event, cwd, session)
+            return protected_output(event, cwd, session, settled)
         edit = event.hook_event_name == "PostToolUse" and event.tool_name in EDITING_TOOLS
         command = tool_command(event.tool_input) if event.hook_event_name == "PostToolUse" else ""
-        read = checked_state(session, cwd, Step(edit, command))
+        read = checked_state(session, cwd, Checking(Step(edit, command), settled=settled))
         current = read.current
         output = report_output(event, read, session)
         if event.hook_event_name == "SessionStart" and event.integration == "opencode1":
@@ -255,17 +266,19 @@ def is_moved(cwd: Path, old: str | None, new: str | None, command: str) -> bool:
     return moved
 
 
-def checked_state(session: Session, cwd: Path, step: Step = Step(), followed: list[Report] | None = None) -> Read:
+def checked_state(session: Session, cwd: Path, checking: Checking = Checking()) -> Read:
     """The state before and after this read, and whether the read follows the session's own edit: the model's
     edited, which only such a read may wake the agent for. Recheck changed workspaces and rebaseline moved commits;
     followed, the settled reports a follower got from the daemon, replaces those checks, keeping the last report of
     each watcher the daemon does not run. Keep the starting fingerprint so edits during a
-    run demand another check instead of marking their newer workspace as already verified. step.edit says this hook
+    run demand another check instead of marking their newer workspace as already verified. checking.step.edit says this hook
     follows the session's own edit, which keeps its later first results from the baseline, as does the touched
     marker an editing tool's PreToolUse leaves, found when the result is read; a commit move starts the baseline afresh and wins over
     an edit in the same hook, since a pull is not the agent's change. A move made by commits alone keeps the
     baseline, unless step.command, the step's shell command, ran a git operation that can bring in files, as a squash
-    merge committed in the same step does."""
+    merge committed in the same step does. checking.settled gives the watchers' settled reports where the daemon
+    answers."""
+    step, followed, settled = checking.step, checking.followed, checking.settled
     old = load_state(session)
     head = commit_of(cwd)
     moved = is_moved(cwd, old.head, head, step.command)
@@ -275,7 +288,7 @@ def checked_state(session: Session, cwd: Path, step: Step = Step(), followed: li
     before = fingerprint(cwd)
     should_run = followed is None and old.fingerprint != before
     reports = (merged_reports(followed, old.reports) if followed is not None else
-               run_persistent_checks(cwd, find_watchers(cwd), session.state.parent) if should_run else old.reports)
+               run_persistent_checks(cwd, find_watchers(cwd), session.state.parent, settled) if should_run else old.reports)
     # Read once the checks have run, as the session may have started editing while they did. Every read clears
     # edited, as in the model's ReadResults, so the marker goes once read.
     marker = touched_path(session.state)
@@ -369,13 +382,60 @@ def follow(event: Event, root: Path, parent: int) -> Iterator[dict[str, Any]]:
         if reports is None:
             continue
         with locked(state_path(event, cwd, root), root) as session:
-            read = checked_state(session, cwd, followed=reports)
+            read = checked_state(session, cwd, Checking(followed=reports))
             output = report_output(event, read, session)
             save_state(session, read.current)
         assert session.state.exists(), f"no state was saved for {cwd} at {session.state}; save_state must write it"
         if output:
             assert json.loads(json.dumps(output)) == output, f"follow would print {output!r}, which is not plain JSON"
             yield output
+
+
+def guarded(answer: Callable[[], dict[str, Any]]) -> dict[str, Any]:
+    """What answer gives, or the system message a host shows the user for the problem that stopped it: a mistake in
+    .overwatch.json, its gate or the event as the error says, or an unexpected error, also written to stderr, where
+    the host logs it."""
+    assert callable(answer), f"guarded was given {type(answer).__name__}; pass the function that answers the event"
+    try:
+        output = answer()
+    except (ConfigurationError, PolicyError) as error:
+        return {"systemMessage": f"overwatch: {error}"}
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
+        print(f"overwatch: unexpected {type(error).__name__}: {error}", file=sys.stderr)
+        return {"systemMessage": f"overwatch: unexpected error: {error}; report it at "
+                                 "https://github.com/benomahony/overwatch/issues with the hook event"}
+    assert isinstance(output, dict), f"answering the event gave {type(output).__name__}; return the hook output as a dict"
+    return output
+
+
+def answer_event(event: Event, root: Path, settled: Settled) -> dict[str, Any]:
+    """The hook output for event as the project's daemon answers it, with settled giving its watchers' settled reports,
+    or the system message for the problem that stopped it."""
+    assert root.is_absolute(), f"answer_event was given data directory {root}; pass what data_root returned"
+    assert callable(settled), f"answer_event was given {type(settled).__name__} for the settled reports; pass the daemon's"
+    return guarded(lambda: process_event(event, root, settled))
+
+
+def hook_output(value: object, root: Path) -> dict[str, Any]:
+    """The output for value, a host's hook event, which this process hands to its project's daemon, keeping session
+    state in root, to answer, starting one when none runs; nothing for an event outside a git repository, which
+    overwatch does not check."""
+    import daemon
+    assert root.is_absolute(), f"hook_output was given data directory {root}; pass what data_root returned"
+    event = event_from(value)
+    cwd = Path(event.cwd or os.getcwd()).resolve()
+    project = repository_of(cwd)
+    if project is None:
+        return {}
+    assert isinstance(value, dict), f"event_from accepted a {type(value).__name__}; it reads only JSON objects"
+    reply = daemon.ask(project, root, {"op": "event", "event": {**value, "cwd": str(cwd)}})
+    if "error" in reply:
+        raise ConfigurationError(f"the overwatch daemon for {project} refused the event: {reply['error']}")
+    output = reply.get("output")
+    if not isinstance(output, dict):
+        raise ConfigurationError(f"the overwatch daemon for {project} answered {reply!r} with no hook output; restart it")
+    assert "error" not in reply, f"the daemon for {project} gave both an error and hook output in {reply!r}"
+    return output
 
 
 def main() -> None:
@@ -386,17 +446,10 @@ def main() -> None:
     says. An unexpected error is also written to stderr, where the host logs it."""
     if sys.argv[1:] == ["follow"]:
         parent = os.getppid()
-        for output in follow(read_event(), data_root(os.environ.get("PLUGIN_DATA")), parent):
+        for output in follow(event_from(read_value()), data_root(os.environ.get("PLUGIN_DATA")), parent):
             print(json.dumps(output), flush=True)
         return
-    try:
-        output = json.dumps(process_event(read_event(), data_root(os.environ.get("PLUGIN_DATA"))))
-    except (ConfigurationError, PolicyError) as error:
-        output = json.dumps({"systemMessage": f"overwatch: {error}"})
-    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
-        print(f"overwatch: unexpected {type(error).__name__}: {error}", file=sys.stderr)
-        output = json.dumps({"systemMessage": f"overwatch: unexpected error: {error}; report it at "
-                                              "https://github.com/benomahony/overwatch/issues with the hook event"})
+    output = json.dumps(guarded(lambda: hook_output(read_value(), data_root(os.environ.get("PLUGIN_DATA")))))
     assert output.startswith("{"), f"hook output {output[:40]} is not a JSON object; return a dict from process_event"
     assert "\n" not in output, "hook output spans lines; print it as one JSON line"
     print(output)

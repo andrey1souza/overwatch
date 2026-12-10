@@ -15,7 +15,8 @@ from pathlib import Path
 
 import paths
 import daemon
-from daemons import eventually
+import engine
+from daemons import eventually, stop_daemons
 
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so daemon imports by name"
 
@@ -49,6 +50,7 @@ class DaemonTests(unittest.TestCase):
         self.fixed = Path(self.temporary.name) / "fixed"
         self.other = Path(self.temporary.name) / "other.py"
         self.result = Path(self.temporary.name) / "result.txt"
+        self.parent = Path(self.temporary.name) / "parent.pid"
         script = Path(self.temporary.name) / "watch.py"
         script.write_text(WATCH)
         # The checkers on this machine's PATH are turned off, so the fixture is the project's only watcher.
@@ -80,6 +82,10 @@ class DaemonTests(unittest.TestCase):
     def watcher_pid(self) -> int:
         """The fixture watcher's process id, once it has started."""
         return int(eventually(lambda: self.pid.read_text() if self.pid.exists() else "", bool))
+
+    def check_parent(self) -> int:
+        """The process id of whatever started the check a transient watcher runs, once it has run."""
+        return int(eventually(lambda: self.parent.read_text() if self.parent.exists() else "", bool))
 
     def daemon_pid(self) -> int:
         """The process id the project's daemon wrote into the lock it holds."""
@@ -206,6 +212,78 @@ class DaemonTests(unittest.TestCase):
         self.assertEqual(self.settled(), ["RESULT: FAIL"])
         self.will_report("PASS")
         self.assertEqual(self.settled(), ["RESULT: PASS"])
+
+    def event(self, name: str, cwd: Path | None = None) -> dict[str, object]:
+        """A hook event of this name from session s1 in cwd, the project unless given, as a host sends it."""
+        event = {"hook_event_name": name, "session_id": "s1", "cwd": str(cwd or self.project)}
+        assert event["cwd"], f"event {name} has no cwd; give it the project's directory"
+        return event
+
+    def unreadable_override(self) -> None:
+        """Makes the project's .overwatch.json something no JSON reader can read, as a half-saved edit would."""
+        (self.project / ".overwatch.json").write_text("not json")
+        assert (self.project / ".overwatch.json").read_text() == "not json", "the override was not replaced"
+
+    def transient(self, source: str) -> None:
+        """Makes the project's only watcher a full suite with no watch command, running source, a Python script."""
+        override = json.loads((self.project / ".overwatch.json").read_text())
+        del override["argv"]
+        override["baseline"] = [sys.executable, "-c", textwrap.dedent(source)]
+        (self.project / ".overwatch.json").write_text(json.dumps(override))
+        assert "argv" not in override, f"the override {override} still has a watch command"
+
+    def saved_summaries(self) -> list[str]:
+        """The summaries of the reports the session's saved state holds."""
+        event = engine.Event("SessionStart", "s1", str(self.project), "", None)
+        with engine.locked(engine.state_path(event, self.project, self.data), self.data) as session:
+            return [report.summary for report in engine.load_state(session).reports]
+
+    def test_an_event_is_answered_from_the_daemons_own_watchers(self) -> None:
+        self.serving(idle=10)
+        reply = daemon.ask(self.project, self.data, {"op": "event", "event": self.event("SessionStart")})
+        self.assertIsInstance(reply.get("output"), dict)
+        self.assertEqual(self.saved_summaries(), ["RESULT: FAIL"])
+
+    def test_an_event_from_outside_the_daemons_project_is_refused(self) -> None:
+        self.serving(idle=10)
+        elsewhere = Path(self.temporary.name).resolve()
+        reply = daemon.ask(self.project, self.data, {"op": "event", "event": self.event("SessionStart", elsewhere)})
+        self.assertIn(str(elsewhere), reply.get("error", ""))
+
+    def test_an_unreadable_event_is_refused_with_why(self) -> None:
+        self.serving(idle=10)
+        reply = daemon.ask(self.project, self.data, {"op": "event", "event": {**self.event("SessionStart"), "session_id": 5}})
+        self.assertIn("session_id", reply.get("error", ""))
+
+    def test_a_project_whose_override_cannot_be_read_still_gets_a_daemon_that_says_why(self) -> None:
+        self.unreadable_override()
+        self.serving(idle=10)
+        reply = daemon.ask(self.project, self.data, {"op": "event", "event": self.event("Stop")})
+        self.assertIn(".overwatch.json", reply["output"].get("systemMessage", ""))
+
+    def test_a_daemon_answering_an_event_does_not_stop_for_want_of_clients(self) -> None:
+        self.transient("""
+            import time
+            time.sleep(2)
+            print("RESULT: PASS", flush=True)
+            """)
+        thread = self.serving(idle=1)
+        reply = daemon.ask(self.project, self.data, {"op": "event", "event": self.event("SessionStart")})
+        self.assertIsInstance(reply.get("output"), dict)
+        self.assertTrue(thread.is_alive())
+
+    def test_the_engine_hook_hands_its_event_to_the_daemon(self) -> None:
+        self.transient(f"""
+            import os
+            from pathlib import Path
+            Path({str(self.parent)!r}).write_text(str(os.getppid()))
+            print("RESULT: PASS", flush=True)
+            """)
+        self.addCleanup(stop_daemons, self.data)
+        output = engine.hook_output(self.event("SessionStart"), self.data)
+        self.assertNotIn("systemMessage", output)
+        self.assertEqual(self.check_parent(), self.daemon_pid())
+        self.assertNotEqual(self.daemon_pid(), os.getpid())
 
     @staticmethod
     def alive(pid: int) -> bool:
