@@ -126,7 +126,6 @@ function protectionOutput(event, failing) {
   if (typeof event.tool_name !== "string") throw new TypeError(`PreToolUse names tool ${String(event.tool_name)}; set tool_name`)
   if (!failing || event.tool_name !== "publish") return {}
   const denial = { hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: "29 warnings" } }
-  assert(event.tool_name === "publish" && failing, `denied ${event.tool_name} while failing=${failing}; deny only publish while failing`)
   assert(denial.hookSpecificOutput.permissionDecision === "deny", `denial ${JSON.stringify(denial)} does not deny; set permissionDecision`)
   return denial
 }
