@@ -285,4 +285,6 @@ test('a resumed session starts watching again at once', async ($, on) => {
   await $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })
   await clock.advance(1000)
   expect(spawned).toEqual([ZIG_WATCH, ZIG_WATCH])
+  await $.session.end({ reason: 'prompt_input_exit', sessionId: 's1', resume: { id: 's1' } })
+  expect(spawned).toEqual([ZIG_WATCH, ZIG_WATCH])
 })
