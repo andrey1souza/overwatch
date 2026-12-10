@@ -8,9 +8,11 @@ import {
   gaveUpMessage,
   languageOf,
   readReport,
-  readStreamed,
+  timeoutReport,
   type Watcher,
 } from './watchers'
+import { feed, startDeadline, stopDeadline, streamOf } from './deadline'
+import { wrapped } from './activity'
 import { repositoryOf, COMMIT, commitOf, isCommitted, findIn } from './project'
 import { toolchainOf, replacedToolchain, stopIfReplaced, restartOnReplaced } from './toolchain'
 import type { LiveWatcher, State, Run, Restart, Ending } from './state'
@@ -44,21 +46,29 @@ async function runOnce($: EngineInterface, run: Run, argv: readonly string[], is
   assert(live.kill === undefined, `${live.key} starts ${commandLine(watcher, argv)} while another run is still killable; stop it first`)
   const child = $.process.spawn({ argv, cwd, ...envOf(watcher) })
   live.kill = () => child.return({ code: null, signal: null })
+  let isTimedOut = false
+  startDeadline($, run, () => {
+    isTimedOut = true
+    void live.kill?.()
+  })
   let output = ''
-  let code: number | null
+  let code: number | null = null
   try {
     for await (const { text } of child) output += text
     ;({ code } = await child.result)
   } catch (error) {
     if (isStale()) return
-    setStatus($, state, live, `${watcher.name}: could not start ${commandLine(watcher, argv)}`)
-    $.ui.log(`overwatch: ${String(error)}`, { to: 'debug' })
-    return
+    if (!isTimedOut) {
+      setStatus($, state, live, `${watcher.name}: could not start ${commandLine(watcher, argv)}`)
+      $.ui.log(`overwatch: ${String(error)}`, { to: 'debug' })
+      return
+    }
   } finally {
     live.kill = undefined
+    stopDeadline(live)
   }
   if (!live.isWatching || isStale()) return
-  const report = readReport(watcher, output, code)
+  const report = isTimedOut ? timeoutReport(watcher, output) : readReport(watcher, output, code)
   if (report === undefined) {
     $.ui.log(`overwatch: ${commandLine(watcher, argv)} gave no summary:\n${output}`, { to: 'debug' })
     return
@@ -116,34 +126,26 @@ async function watch($: EngineInterface, run: Run): Promise<Ending | undefined> 
   const [startedAt, toolchain] = await Promise.all([$.clock.now(), toolchainOf($, watcher.argv[0])])
   if (!live.isWatching) return undefined
   live.toolchain = toolchain
-  const child = $.process.spawn({ argv: watcher.argv, cwd, ...envOf(watcher) })
+  const child = $.process.spawn({ argv: wrapped(watcher.argv), cwd, ...envOf(watcher) })
   live.kill = () => child.return({ code: null, signal: null })
   setStatus($, state, live, `${watcher.name}: starting`)
-  let output = ''
-  let flush: Timer | undefined
+  const stream = streamOf($, run)
   let isStarted = true
+  let failure = ''
   try {
-    for await (const { text } of child) {
-      output += text
-      flush?.cancel()
-      flush = $.clock.after(QUIET_MS, () => {
-        const { report, rest } = readStreamed(watcher, output)
-        output = rest
-        if (report !== undefined) void deliver($, run, report)
-      })
-    }
-    flush?.cancel()
+    await feed(child, stream)
     if (!live.isWatching) return undefined
   } catch (error) {
-    flush?.cancel()
     if (!live.isWatching) return undefined
     $.ui.log(`overwatch: ${String(error)}`, { to: 'debug' })
     isStarted = false
-    output += String(error)
+    failure = String(error)
   } finally {
     live.kill = undefined
+    stream.stop()
   }
   if (!live.isWatching) return undefined
+  const output = stream.output() + failure
   const endedAt = await $.clock.now()
   assert(endedAt >= startedAt, `${watcher.name} ended at ${endedAt}, before it started at ${startedAt}; read both from $.clock`)
   if (isStarted) await deliverExit($, run, output)
@@ -316,6 +318,7 @@ const liveWatcher = (key: string, dir: string): LiveWatcher => {
     kill: undefined,
     toolchain: undefined,
     changed: undefined,
+    deadline: undefined,
     wasFailing: false,
     baseline: undefined,
     isEdited: false,
@@ -350,7 +353,7 @@ async function rebaselineOnMove($: EngineInterface, state: State, command = '') 
     each.baseline = undefined
     each.isEdited = false
     each.isEditedSinceResult = false
-    each.changed?.()
+    each.changed?.(true)
   }
   assert(state.liveWatchers.every(each => each.baseline === undefined && !each.isEdited), `a live watcher kept its baseline after HEAD moved to ${head}; clear each`)
 }

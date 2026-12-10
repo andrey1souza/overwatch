@@ -41,6 +41,7 @@ export type Watcher = {
   dir?: string
   /** Variables set over overwatch's own environment for its commands. */
   env?: Readonly<Record<string, string>>
+  timeout?: number
 }
 
 /** One watchers.json entry's settings in `.overwatch.json`, under `watchers` and its name; `env` is merged over the entry's. */
@@ -51,6 +52,7 @@ export type WatcherSettings = {
   summary?: string
   failed?: string
   env?: Record<string, string>
+  timeout?: number
 }
 
 /** The project's own `.overwatch.json`, shared with the Neovim plugin, every field optional. */
@@ -62,6 +64,7 @@ export type Override = {
   baseline?: string[]
   summary?: string
   failed?: string
+  timeout?: number
   watchers?: Record<string, WatcherSettings>
 }
 
@@ -177,6 +180,7 @@ export function applyOverride(watcher: Watcher, override: Override): Watcher {
     baseline: override.baseline ?? watcher.baseline,
     summary: override.summary === undefined ? watcher.summary : new RegExp(override.summary, 'm'),
     failed: override.failed === undefined ? watcher.failed : new RegExp(override.failed),
+    timeout: override.timeout ?? watcher.timeout,
   }
   assert(result.language === languageOf(watcher), `override changed ${watcher.name}'s language to ${result.language}; overrides may not set it`)
   assert(result.marker === watcher.marker, `override changed ${watcher.name}'s marker to ${result.marker}; keep the watcher's`)
@@ -198,6 +202,7 @@ export function configure(watcher: Watcher, entry: string, override: Override): 
     baseline: settings.baseline ?? watcher.baseline,
     summary: settings.summary === undefined ? watcher.summary : new RegExp(settings.summary, 'm'),
     failed: settings.failed === undefined ? watcher.failed : new RegExp(settings.failed),
+    timeout: settings.timeout ?? watcher.timeout,
     ...(env === undefined ? {} : { env }),
   }
   assert(result.name === watcher.name && result.marker === watcher.marker, `settings for ${entry} renamed ${watcher.name} or moved its marker ${watcher.marker}; keep both`)
@@ -213,6 +218,19 @@ export function overrideWatcher(override: Override): Watcher | undefined {
   assert(watcher.summary !== undefined && watcher.failed !== undefined, `override watcher ${watcher.name} lost its summary or failed pattern`)
   assert(commandLine(watcher) !== '' || watcher.argv !== undefined, `override watcher ${watcher.name} has no command; give it argv or baseline`)
   return watcher
+}
+
+export const CHECK_TIMEOUT_SECONDS = 540
+
+export const TIMED_OUT = 'timeout'
+
+const MS_PER_SECOND = 1000
+
+export function timeoutMs(watcher: Watcher): number {
+  const ms = (watcher.timeout ?? CHECK_TIMEOUT_SECONDS) * MS_PER_SECOND
+  assert(Number.isFinite(ms), `${watcher.name}'s timeout ${watcher.timeout} is not a number of seconds; give a number in .overwatch.json`)
+  assert(ms > 0, `${watcher.name}'s timeout ${watcher.timeout} is no time at all; give a positive number of seconds in .overwatch.json`)
+  return ms
 }
 
 export type Report = {
@@ -243,9 +261,24 @@ function summaryCounts(summary: string): ReadonlyMap<string, number> {
   return counts
 }
 
+export function timeoutReport(watcher: Watcher, text: string): Report {
+  const report: Report = { summary: `timed out after ${timeoutMs(watcher) / MS_PER_SECOND}s`, isFailed: true, text: text.trim(), failures: [TIMED_OUT] }
+  assert(report.failures.length === 1 && report.failures[0] === TIMED_OUT, `${watcher.name} timed out with failures ${report.failures}; give it ${TIMED_OUT} alone`)
+  assert(report.isFailed && report.environment === undefined, `${watcher.name}'s timeout report passed or blames its environment; a timeout is a failure of the code`)
+  return report
+}
+
+export function isTimedOut(report: Report): boolean {
+  const isTimeout = report.failures.includes(TIMED_OUT)
+  assert(!isTimeout || report.isFailed, `report ${report.summary} lists ${TIMED_OUT} but passed; list failures only when it failed`)
+  assert(!isTimeout || report.environment === undefined, `report ${report.summary} lists ${TIMED_OUT} and an environment error; a timeout is a failure of the code`)
+  return isTimeout
+}
+
 /** Whether report fails in a way baseline, the session's first result, did not: a new failure, or a count that grew. */
 export function hasRegression(report: Report, baseline: Report): boolean {
   if (!report.isFailed) return false
+  if (isTimedOut(report)) return true
   const known = new Set(baseline.failures)
   if (!baseline.isFailed || report.failures.some(name => !known.has(name))) return true
   const before = summaryCounts(baseline.summary)

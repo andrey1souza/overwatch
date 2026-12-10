@@ -1,5 +1,6 @@
 /** Hosts, outputs and watchers the session tests share. */
 import type { On } from 'claude-code'
+import { unwrapped } from './watchers'
 import { mock } from 'claude-code/testing'
 import { assert } from '../../hooks/assert'
 
@@ -34,7 +35,7 @@ export const project = (on: On, { files, output, spawned, then }: Project) => {
   on('fs.read', () => ({ deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: e.path === '/repo/.git' || files.some(file => e.path.endsWith(`/${file}`)) }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
+    spawned.push(unwrapped(e.argv))
     yield { stream: 'stderr' as const, text: output }
     if (then !== undefined) {
       await then.clock.sleep(1000)
@@ -61,8 +62,8 @@ export const commands = (on: On, run: Commands) => {
   assert(run.spawned.length === 0, `commands start with ${run.spawned.length} already spawned; pass an empty list`)
   assert(Object.keys(run.output).every(name => name !== '' && !name.includes(' ')), `outputs ${Object.keys(run.output)} must be keyed by executable name`)
   on('process.spawn', async function* ($, e) {
-    run.spawned.push([...e.argv])
-    const text = run.output[e.argv[0]!]
+    run.spawned.push(unwrapped(e.argv))
+    const text = run.output[unwrapped(e.argv)[0]!]
     if (text !== undefined) yield { stream: 'stdout' as const, text }
     return { value: { code: run.code ?? 1, signal: null } }
   })

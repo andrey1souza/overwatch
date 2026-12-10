@@ -10,6 +10,7 @@ import {
   environmentMessage,
   failureMessage,
   hasRegression,
+  isTimedOut,
   recoveryMessage,
   statusLine,
   type Report,
@@ -153,12 +154,12 @@ export async function deliver($: EngineInterface, run: Run, report: Report) {
   const origin = live.isEditedSinceResult ? 'session' : isRepeat ? live.origin : 'outside'
   live.origin = origin
   live.isEditedSinceResult = false
-  if (live.baseline === undefined) {
+  if (live.baseline === undefined && !isTimedOut(report)) {
     live.baseline = live.isEdited ? UNTOUCHED : report
     if (!live.isEdited) await baselineInventory($, run, report)
     if (!live.isWatching) return
   }
-  const isRegression = hasRegression(report, live.baseline)
+  const isRegression = hasRegression(report, live.baseline ?? UNTOUCHED)
   const wasFailing = live.wasFailing
   live.wasFailing = isRegression
   if (isRegression) {
@@ -179,8 +180,9 @@ export async function deliver($: EngineInterface, run: Run, report: Report) {
  */
 export async function tellRegression($: EngineInterface, run: Run, report: Report) {
   const { state, live, watcher } = run
-  const { baseline, origin } = live
-  assert(baseline !== undefined && live.report === report, `${live.key} tells ${report.summary} without a baseline or as a result it does not hold; deliver it first`)
+  const { origin } = live
+  const baseline = live.baseline ?? UNTOUCHED
+  assert(live.report === report, `${live.key} tells ${report.summary} as a result it does not hold; deliver it first`)
   assert(report.isFailed && hasRegression(report, baseline), `${watcher.name}'s ${report.summary} is no regression on ${baseline.summary}; tell only regressions`)
   const known = baseline.isFailed ? baseline.failures : []
   const knownNames = new Set(known)
@@ -188,5 +190,5 @@ export async function tellRegression($: EngineInterface, run: Run, report: Repor
   const signature = `failed:${fresh.length > 0 ? [...fresh].sort().join('\n') : report.summary.replace(TIMING, '')}`
   if (live.told === signature && !state.outbox.has(`${live.key}:report`)) return
   const text = failureMessage(watcher, report, { known, log: await writeLog($, live, report.text), origin })
-  queue($, run, signature, { text, isWaking: origin === 'session', kind: 'report' })
+  queue($, run, signature, { text, isWaking: origin === 'session' || isTimedOut(report), kind: 'report' })
 }

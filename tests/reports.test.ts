@@ -1,6 +1,6 @@
 import { expect, mock, test } from 'claude-code/testing'
 import { CHECKERS, WATCHERS, environmentIn, failureMessage, hasRegression, readReport, statusLine } from '../hooks/watchers'
-import { GO_FAILING, sorted } from './fixtures/watchers'
+import { GO_FAILING, sorted, unwrapped } from './fixtures/watchers'
 import { FAILING, PASSING, ZIG_WATCH, turnHooks } from './fixtures/session'
 import { start, ended } from './fixtures/gating'
 
@@ -67,9 +67,9 @@ test('zanity on PATH runs beside the project watcher', async ($, on) => {
   on('fs.read', () => ({ deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: ['/repo/.git', '/repo/build.zig', '/home/me/.local/bin/zanity'].includes(e.path) }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
-    yield { stream: 'stdout' as const, text: e.argv[0] === 'zanity' ? ZANITY_CLEAN : PASSING }
-    if (e.argv[0] === 'zanity') {
+    spawned.push(unwrapped(e.argv))
+    yield { stream: 'stdout' as const, text: unwrapped(e.argv)[0] === 'zanity' ? ZANITY_CLEAN : PASSING }
+    if (unwrapped(e.argv)[0] === 'zanity') {
       await clock.sleep(1000)
       yield { stream: 'stdout' as const, text: ZANITY_WARNINGS }
     }
@@ -105,7 +105,7 @@ test('zanity is not run when it is not on PATH', async ($, on) => {
   on('fs.read', () => ({ deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: ['/repo/.git', '/repo/build.zig', '/home/me/.local/bin/zanity'].includes(e.path) }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
+    spawned.push(unwrapped(e.argv))
     yield { stream: 'stderr' as const, text: PASSING }
     return { value: { code: 0, signal: null } }
   })
@@ -153,9 +153,9 @@ test('a pyproject.toml project runs pytest under a watcher', async ($, on) => {
   on('fs.exists', ($, e) => ({ value: ['/repo/.git', '/repo/pyproject.toml', '/usr/bin/uv'].includes(e.path) }))
   on('session.start', ($, e) => ({ cwd: e.cwd }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
+    spawned.push(unwrapped(e.argv))
     yield { stream: 'stderr' as const, text: PYTEST_PASSING }
-    if (e.argv.includes('ptw')) {
+    if (unwrapped(e.argv).includes('ptw')) {
       await clock.sleep(1000)
       yield { stream: 'stderr' as const, text: PYTEST_FAILING }
     }
@@ -193,8 +193,8 @@ test('the full suite runs green before the watcher starts', async ($, on) => {
     return next(e)
   })
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
-    const text = e.argv.includes('ptw') ? '=== no tests ran in 0.00s ===\n' : PYTEST_PASSING
+    spawned.push(unwrapped(e.argv))
+    const text = unwrapped(e.argv).includes('ptw') ? '=== no tests ran in 0.00s ===\n' : PYTEST_PASSING
     yield { stream: 'stdout' as const, text }
     return { value: { code: 0, signal: null } }
   })

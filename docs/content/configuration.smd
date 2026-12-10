@@ -26,7 +26,8 @@ The override is read only at the project's root.
 `watchers` configures any entry of `watchers.json` by its name, test watchers and checkers alike, in a polyglot project or a monorepo too, where a sub-project's watcher takes its entry's settings.
 Each takes `enabled`, `argv`, `baseline`, `summary`, `failed`, `env`, variables set for its commands over overwatch's own and merged over the entry's, `timeout`, the seconds a check may run before it reports `timeout`, 540 unless set, and `settle`, the seconds a watch command must stay inactive before Codex, OpenCode, and Pi take its latest report as covering the files, 1 unless set, for a tool that waits longer than that before it rebuilds; the top level takes `timeout` and `settle` too, for the project's own watcher.
 A check that times out has a new failure, never inherited, and holds completion and protected actions like any other.
-Codex, OpenCode, and Pi honour `timeout` today; Claude Code and Neovim accept it and do not yet time a check out.
+Codex, OpenCode, Pi, and Claude Code honour `timeout` today; Neovim accepts it and does not yet time a check out.
+Claude Code times a suite run from its start. It starts the clock of a watch command at its start, and again when a process below it gains CPU time while no clock runs or after a change has gone quiet.
 An entry turned off gives way to the next of its language, so turning off `vitest` runs `jest` or `bun` when the project has one.
 The top-level fields above apply after these.
 Codex, OpenCode, and Pi refuse a setting of the wrong type, or a field it does not take, and name it.

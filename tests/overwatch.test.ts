@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { treeEntry } from './fixtures/watchers'
+import { treeEntry, unwrapped } from './fixtures/watchers'
 import { FAILING, PASSING, project, turnHooks, commands } from './fixtures/session'
 import { start } from './fixtures/gating'
 
@@ -54,7 +54,7 @@ test('a session outside a git repository watches nothing', async ($, on) => {
   on('fs.exists', ($, e) => ({ value: ['/home/me/build.zig', '/home/me/pyproject.toml', '/usr/bin/uv'].includes(e.path) }))
   on('fs.list', () => ({ value: [] }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
+    spawned.push(unwrapped(e.argv))
     return { value: { code: 1, signal: null } }
   })
   on('tool.call', () => ({ result: 'ok' }))
@@ -142,7 +142,7 @@ test('a project with no watch command reruns its suite after each edit', async (
   on('fs.read', ($, e) => (e.path === '/repo/.overwatch.json' ? { value: JSON.stringify(override) } : { deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: e.path === '/repo/.git' }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
+    spawned.push(unwrapped(e.argv))
     yield { stream: 'stdout' as const, text: output }
     return { value: { code: 0, signal: null } }
   })
@@ -177,7 +177,7 @@ test('an edit made while the suite reruns stops that run and starts another', as
   on('fs.read', ($, e) => (e.path === '/repo/.overwatch.json' ? { value: JSON.stringify(override) } : { deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: e.path === '/repo/.git' }))
   on('process.spawn', async function* ($, e) {
-    spawned.splice(spawned.length, 0, [...e.argv])
+    spawned.splice(spawned.length, 0, unwrapped(e.argv))
     const text = output
     if (spawned.length > 1) await clock.sleep(10_000)
     yield { stream: 'stdout' as const, text }
@@ -212,7 +212,7 @@ test('an edit made during the first full run is rechecked and its failures are n
   on('fs.read', ($, e) => (e.path === '/repo/.overwatch.json' ? { value: JSON.stringify(override) } : { deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: e.path === '/repo/.git' }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
+    spawned.push(unwrapped(e.argv))
     if (spawned.length === 1) await clock.sleep(10_000)
     yield { stream: 'stdout' as const, text: output }
     return { value: { code: 0, signal: null } }
@@ -239,7 +239,7 @@ test('an override with no command starts nothing in a project with no marker', a
   on('fs.read', () => ({ value: JSON.stringify({ summary: '^ \\d+ fail$' }) }))
   on('fs.exists', () => ({ value: false }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
+    spawned.push(unwrapped(e.argv))
     return { value: { code: 0, signal: null } }
   })
   on('session.start', ($, e) => ({ cwd: e.cwd }))

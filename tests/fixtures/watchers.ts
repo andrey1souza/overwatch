@@ -5,6 +5,7 @@
  * Copyright (c) 2026 benomahony. SPDX-License-Identifier: MIT
  */
 import { assert } from '../../hooks/assert'
+import { PID_WRAPPER } from '../../hooks/activity'
 import { WATCHERS, readReport, statusLine } from '../../hooks/watchers'
 
 /**
@@ -87,3 +88,11 @@ failures:
 
 test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.00s
 `
+
+/** A spawned command as its test named it, without the pid wrapper overwatch puts before a watch command. */
+export function unwrapped(argv: readonly string[]): string[] {
+  const isWrapped = PID_WRAPPER.every((word, index) => argv[index] === word)
+  const command = isWrapped ? argv.slice(PID_WRAPPER.length) : [...argv]
+  assert(command.length === argv.length - (isWrapped ? PID_WRAPPER.length : 0), `unwrapping ${argv} lost words of the command; keep all that follow the wrapper`)
+  return command
+}

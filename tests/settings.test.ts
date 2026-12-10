@@ -1,4 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
+import { unwrapped } from './fixtures/watchers'
 import { CHECKERS } from '../hooks/watchers'
 
 const start = { cwd: '/repo', surface: 'terminal' as const, isInteractive: true }
@@ -18,8 +19,8 @@ test('.overwatch.json settings under watchers configure each entry by name', asy
   on('fs.read', ($, e) => (e.path === '/repo/.overwatch.json' ? { value: JSON.stringify(override) } : { deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: ['/repo/.git', '/repo/build.zig', '/usr/bin/zanity', '/usr/bin/git'].includes(e.path) }))
   on('process.spawn', async function* ($, e) {
-    spawned.push({ argv: [...e.argv], ...(e.env === undefined ? {} : { env: { ...e.env } }) })
-    yield { stream: 'stdout' as const, text: e.argv[0] === 'sh' ? 'up to date with origin/main\n' : PASSING }
+    spawned.push({ argv: unwrapped(e.argv), ...(e.env === undefined ? {} : { env: { ...e.env } }) })
+    yield { stream: 'stdout' as const, text: unwrapped(e.argv)[0] === 'sh' ? 'up to date with origin/main\n' : PASSING }
     await clock.sleep(600_000)
     return { value: { code: 0, signal: null } }
   })
@@ -39,7 +40,7 @@ test('a watchers entry turned off gives way to the next alternative of its langu
   on('fs.read', ($, e) => (e.path === '/repo/.overwatch.json' ? { value: JSON.stringify({ watchers: { vitest: { enabled: false } } }) } : { deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: ['/repo/.git', '/repo/node_modules/.bin/vitest', '/repo/bun.lock'].includes(e.path) }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
+    spawned.push(unwrapped(e.argv))
     yield { stream: 'stdout' as const, text: ' 0 fail\n' }
     await clock.sleep(600_000)
     return { value: { code: 0, signal: null } }

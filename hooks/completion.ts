@@ -5,10 +5,10 @@
 import type { EngineInterface } from 'claude-code'
 import { assert } from './assert'
 import type { GatePolicy } from './gating'
-import { OVERRIDE_PATH, bareSummary, hasRegression, languageOf } from './watchers'
+import { OVERRIDE_PATH, bareSummary, hasRegression, isTimedOut, languageOf } from './watchers'
 import { repositoryOf, readOverride } from './project'
 import type { State } from './state'
-import { schedule } from './delivery'
+import { UNTOUCHED, schedule } from './delivery'
 
 /** Policy is read afresh, but ordinary tool calls never rerun a check. */
 export async function projectPolicy($: EngineInterface, state: State): Promise<GatePolicy> {
@@ -23,9 +23,10 @@ export async function projectPolicy($: EngineInterface, state: State): Promise<G
 /** Why an action is refused: the failing checks among checks that guard it, or undefined when none does. */
 export function guardedFailure(state: State, policy: GatePolicy, checks: readonly string[] = []): string | undefined {
   const blocked = state.liveWatchers.filter(({ report, baseline, watcher }) => {
-    if (report === undefined || baseline === undefined || !report.isFailed || report.environment !== undefined) return false
+    if (report === undefined || !report.isFailed || report.environment !== undefined) return false
+    if (baseline === undefined && !isTimedOut(report)) return false
     if (checks.length > 0 && !checks.includes(watcher?.name ?? '') && !checks.includes(watcher === undefined ? '' : languageOf(watcher))) return false
-    return policy.inherited === 'block' || hasRegression(report, baseline)
+    return policy.inherited === 'block' || hasRegression(report, baseline ?? UNTOUCHED)
   })
   if (blocked.length === 0) return undefined
   assert(blocked.every(each => each.report?.isFailed), `liveWatchers ${blocked.map(each => each.key)} guard while passing`)

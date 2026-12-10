@@ -1,5 +1,5 @@
 import { expect, mock, test } from 'claude-code/testing'
-import { CARGO_FAILING, GO_FAILING, SUBPROJECT_TREE, sorted, treeEntry } from './fixtures/watchers'
+import { CARGO_FAILING, GO_FAILING, SUBPROJECT_TREE, sorted, treeEntry, unwrapped } from './fixtures/watchers'
 import { PASSING, ZIG_WATCH, commands } from './fixtures/session'
 import { start } from './fixtures/gating'
 
@@ -16,9 +16,9 @@ test('a language the root lacks is watched in each sub-project that has it', asy
     return next(e)
   })
   on('process.spawn', async function* ($, e) {
-    spawned.splice(spawned.length, 0, [e.cwd ?? '', ...e.argv])
-    if (e.argv[0] === 'go') yield { stream: 'stdout' as const, text: GO_FAILING }
-    return { value: { code: e.argv[0] === 'go' ? 1 : 0, signal: null } }
+    spawned.splice(spawned.length, 0, [e.cwd ?? '', ...unwrapped(e.argv)])
+    if (unwrapped(e.argv)[0] === 'go') yield { stream: 'stdout' as const, text: GO_FAILING }
+    return { value: { code: unwrapped(e.argv)[0] === 'go' ? 1 : 0, signal: null } }
   })
   on('prompt.submit', ($, e) => {
     prompts.splice(prompts.length, 0, e.text)

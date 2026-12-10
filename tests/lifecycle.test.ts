@@ -1,8 +1,11 @@
 import type { On } from 'claude-code'
+import { unwrapped } from './fixtures/watchers'
 import { expect, mock, test } from 'claude-code/testing'
 import { assert } from '../hooks/assert'
 import { PASSING, project, ZIG_WATCH, turnHooks } from './fixtures/session'
 import { start, ended } from './fixtures/gating'
+
+const STILL_RUNNING_MS = 500_000
 
 const quickExitWatcher = (on: On) => {
   const clock = mock.clock(on)
@@ -70,7 +73,7 @@ test('a watcher that exits is restarted at once, and the agent told', async ($, 
   on('fs.read', () => ({ deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: e.path.endsWith('/build.zig') || e.path === '/repo/.git' }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
+    spawned.push(unwrapped(e.argv))
     yield { stream: 'stderr' as const, text: PASSING }
     await clock.sleep(60_000)
     return { value: { code: 1, signal: null } }
@@ -182,8 +185,8 @@ test('enabled: false keeps the watcher off, read afresh at each turn', async ($,
   on('fs.read', ($, e) => (e.path === '/repo/.overwatch.json' ? { value: JSON.stringify(override) } : { deny: 'no such file' }))
   on('fs.exists', ($, e) => ({ value: e.path.endsWith('/build.zig') || e.path === '/repo/.git' }))
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
-    await clock.sleep(600_000)
+    spawned.push(unwrapped(e.argv))
+    await clock.sleep(STILL_RUNNING_MS)
     return { value: { code: 0, signal: null } }
   })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
@@ -201,7 +204,7 @@ test('enabled: false keeps the watcher off, read afresh at each turn', async ($,
   await clock.advance(1000)
   expect(spawned).toEqual([ZIG_WATCH])
   const ending = $.session.end({ reason: 'prompt_input_exit', sessionId: 's1', resume: { id: 's1' } })
-  await clock.advance(600_000)
+  await clock.advance(STILL_RUNNING_MS)
   await ending
 })
 
@@ -215,8 +218,8 @@ test('a turn that starts while the session is still looking spawns one watcher',
     return { value: e.path.endsWith('/build.zig') || e.path === '/repo/.git' }
   })
   on('process.spawn', async function* ($, e) {
-    spawned.push([...e.argv])
-    await clock.sleep(600_000)
+    spawned.push(unwrapped(e.argv))
+    await clock.sleep(STILL_RUNNING_MS)
     return { value: { code: 0, signal: null } }
   })
   on('session.start', ($, e) => ({ cwd: e.cwd }))
@@ -246,7 +249,7 @@ test('a turn that starts while the session is still looking spawns one watcher',
   await clock.advance(1000)
   expect(spawned).toEqual([ZIG_WATCH])
   const ending = $.session.end({ reason: 'prompt_input_exit', sessionId: 's1', resume: { id: 's1' } })
-  await clock.advance(600_000)
+  await clock.advance(STILL_RUNNING_MS)
   await answerAll()
   await ending
 })
@@ -285,4 +288,42 @@ test('a resumed session starts watching again at once', async ($, on) => {
   await $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })
   await clock.advance(1000)
   expect(spawned).toEqual([ZIG_WATCH, ZIG_WATCH])
+})
+
+const TIMEOUT_SECONDS = 5
+const SECOND_MS = 1000
+const HANGING_SECONDS = 3600
+
+test('a one-shot check that outlives its timeout is stopped and wakes the agent with a timeout', async ($, on) => {
+  const clock = mock.clock(on)
+  const prompts: string[] = []
+  let isStopped = false
+  mock.env(on, { PATH: '/usr/bin', HOME: '/home/me' })
+  on('fs.read', ($, e) => (e.path === '/repo/.overwatch.json' ? { value: JSON.stringify({ timeout: TIMEOUT_SECONDS }) } : { deny: 'no such file' }))
+  on('fs.exists', ($, e) => ({ value: ['/repo/.git', '/repo/go.mod'].includes(e.path) }))
+  on('fs.write', () => ({ value: undefined }))
+  on('process.spawn', async function* () {
+    try {
+      for (let second = 0; second < HANGING_SECONDS; second++) {
+        await clock.sleep(SECOND_MS)
+        yield { stream: 'stdout' as const, text: '\n' }
+      }
+    } finally {
+      isStopped = true
+    }
+    return { value: { code: 0, signal: null } }
+  })
+  on('ui.status', () => ({ value: undefined }))
+  on('ui.log', () => ({ value: undefined }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('prompt.submit', ($, e) => { prompts.push(e.text); return { text: e.text } })
+  await $.session.start(start)
+  await clock.advance((TIMEOUT_SECONDS - 1) * SECOND_MS)
+  expect(isStopped).toBe(false)
+  await clock.advance(2 * SECOND_MS)
+  expect(isStopped).toBe(true)
+  await clock.advance(SECOND_MS)
+  expect(prompts.length).toBe(1)
+  expect(prompts[0]).toContain(`timed out after ${TIMEOUT_SECONDS}s`)
+  expect(prompts[0]).toContain('Failing: `timeout`')
 })

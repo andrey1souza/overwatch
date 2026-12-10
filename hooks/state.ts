@@ -19,7 +19,8 @@ export type LiveWatcher = {
   kill: (() => Promise<unknown>) | undefined
   /** The real path the running watch command's program had on PATH when it started, so a swapped toolchain restarts it. */
   toolchain: string | undefined
-  changed: (() => void) | undefined
+  changed: ((isMoved?: boolean) => void) | undefined
+  deadline: Timer | undefined
   wasFailing: boolean
   /** The first result that was not an environment error: what the project was like when the session found it. */
   baseline: Report | undefined

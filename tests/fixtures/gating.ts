@@ -1,4 +1,5 @@
 import type { On } from 'claude-code'
+import { unwrapped } from './watchers'
 import { mock } from 'claude-code/testing'
 import { assert } from '../../hooks/assert'
 
@@ -25,7 +26,7 @@ export function gatingProject(on: On, options: ProjectOptions = {}) {
   on('fs.read', ($, e) => e.path.endsWith('/.overwatch.json') ? { value: JSON.stringify(policy) } : { deny: 'missing' })
   on('fs.exists', ($, e) => ({ value: ['/repo/.git', '/usr/bin/zanity', ...(withZig ? ['/repo/build.zig'] : [])].includes(e.path) }))
   on('process.spawn', async function* ($, e) {
-    const isZig = e.argv[0] === 'zig'
+    const isZig = unwrapped(e.argv)[0] === 'zig'
     yield { stream: 'stdout' as const, text: isZig ? 'Build Summary: 3/3 steps succeeded; 1/1 tests passed\n' : initial }
     for (let report = 0; report < 4; report++) {
       await clock.sleep(1000)
