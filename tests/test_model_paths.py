@@ -9,6 +9,7 @@ from unittest.mock import patch
 from daemons import stop_daemons
 from paths import ROOT
 from discovery import TABLE
+import client
 import engine
 from reading import last_build, read_report
 
@@ -39,7 +40,7 @@ class CommandReplay:
         # daemon starts again for each settled request; a short settle keeps the replay quick.
         check = ['sh', '-c', 'cat result; if [ -f overlap ]; then echo changed > build.zig; rm overlap; fi']
         (self.project / '.overwatch.json').write_text(json.dumps({'baseline': check, 'argv': check, 'settle': 0.05, 'watchers': {'git': {'enabled': False}}, 'gate': {'protected_actions': [{'tool': 'Publish'}]}}))
-        self.data = engine.data_root(str(directory / 'data'))
+        self.data = Path(client.data_root(str(directory / 'data')))
         self.trace = trace
         self.version = 0
         self.first = True

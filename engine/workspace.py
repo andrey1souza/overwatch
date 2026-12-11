@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 
+from client import repository_root
 from discovery import ConfigurationError
 
 
@@ -108,19 +109,10 @@ def fingerprint(cwd: Path) -> str:
 
 def repository_of(cwd: Path) -> Path | None:
     """The root of the git repository holding cwd; None outside one."""
-    try:
-        result = subprocess.run(
-            ["git", "rev-parse", "--show-toplevel"],
-            cwd=cwd,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=GIT_TIMEOUT,
-            check=True,
-        )
-    except (OSError, subprocess.SubprocessError):
+    found = repository_root(cwd)
+    if found is None:
         return None
-    root = Path(result.stdout.strip()).resolve()
+    root = Path(found)
     assert root.is_absolute(), f"repository root {root} is relative; resolve it"
     assert cwd.resolve().is_relative_to(root), f"repository root {root} does not hold {cwd}; ask git from cwd"
     return root

@@ -22,11 +22,9 @@ Copyright (c) 2026 benomahony. SPDX-License-Identifier: MIT
 from __future__ import annotations
 
 import argparse
-import hashlib
 import json
 import os
 import signal
-import socket
 import socketserver
 import sys
 import threading
@@ -37,8 +35,8 @@ from dataclasses import asdict
 from pathlib import Path
 
 from discovery import ConfigurationError, find_watchers, key_of, seconds_of
+from client import ask, data_root, socket_path
 from engine import answer_event, event_from
-from sessions import data_root, in_data
 from reading import command_line
 from records import Report, report_from
 from running import COMMAND_TIMEOUT, TimedOut, timed_out_report
@@ -46,10 +44,9 @@ from unix import try_exclusive
 from watching import Watching
 from workspace import repository_of
 
-# How long a daemon waits for its next client before it stops, and how long a client waits for one it started.
+# How long a daemon waits for its next client before it stops.
 IDLE_SECONDS = 300.0
-START_SECONDS = 10.0
-# How often the daemon looks at how long it has been idle, and how often a waiting client tries the socket again.
+# How often the daemon looks at how long it has been idle, and how often a changed request looks for a new report.
 TICK_SECONDS = 0.2
 # How long a changed request waits for a watcher to publish before it answers that none has, so its client asks again.
 FOLLOW_SECONDS = 30.0
@@ -59,17 +56,6 @@ FOLLOW_SECONDS = 30.0
 SETTLE_SECONDS = 1.0
 
 
-
-
-def socket_path(project: Path, root: Path) -> Path:
-    """Where the daemon for project listens: in root, named by a digest of the project, so neither shapes the path.
-    engine/check.js names it the same way, from the first 20 hex digits of the SHA-256 of the project's path."""
-    assert project.is_absolute() and root.is_absolute(), f"project {project} or data directory {root} is relative; resolve both"
-    digest = hashlib.sha256(os.fsencode(str(project))).hexdigest()[:20]
-    path = in_data(root / f"daemon-{digest}.sock", root)
-    assert path.parent == root, f"daemon socket {path} is outside {root}; name it by digest alone"
-    assert len(os.fsencode(str(path))) < 104, f"daemon socket {path} is too long for a Unix socket address; use a shorter data directory"
-    return path
 
 
 class Daemon:
@@ -141,7 +127,7 @@ class Daemon:
         project = repository_of(Path(event.cwd).resolve()) if event.cwd else None
         if project != self.project:
             return {"error": f"the event is from {event.cwd or 'no directory'}, not {self.project}; send it to its own project's daemon"}
-        output = answer_event(event, self.root, self.settled_reports)
+        output = answer_event(event, self.root, self.settled_reports, self.project)
         assert isinstance(output, dict), f"the engine answered {event.hook_event_name} with {type(output).__name__}, not hook output"
         return {"output": output}
 
@@ -329,7 +315,7 @@ def serve(project: Path, root: Path, idle: float) -> None:
     """Runs project's watchers and answers clients until none has asked for idle seconds; returns at once when another
     daemon already serves project."""
     assert idle > 0, f"idle time {idle} must be positive; give the seconds a daemon may wait for a client"
-    path = socket_path(project, root)
+    path = Path(socket_path(project, root))
     lock = os.open(path.with_suffix(".lock"), os.O_RDWR | os.O_CREAT, 0o600)
     if not try_exclusive(lock):
         os.close(lock)
@@ -356,38 +342,6 @@ def serve(project: Path, root: Path, idle: float) -> None:
         path.unlink(missing_ok=True)
         os.close(lock)
     assert not path.exists(), f"{path} outlived its daemon; unlink it on the way out"
-
-
-def start(project: Path, root: Path) -> None:
-    """Starts a daemon for project in a session of its own, so it outlives the hook that started it."""
-    assert project.is_dir() and root.is_dir(), f"cannot start a daemon for {project} with data in {root}; both must be directories"
-    argv = [sys.executable, str(Path(__file__).resolve()), "serve", str(project), "--data", str(root)]
-    # Spawned, not run under Popen, since nothing here waits for it: it is meant to outlive this process.
-    silenced = [(os.POSIX_SPAWN_OPEN, descriptor, os.devnull, os.O_RDWR, 0) for descriptor in (0, 1, 2)]
-    pid = os.posix_spawn(sys.executable, argv, os.environ, file_actions=silenced, setsid=True)
-    assert pid > 0, f"starting {argv} gave no process"
-
-
-def ask(project: Path, root: Path, request: dict[str, object]) -> dict[str, object]:
-    """Sends request to project's daemon, starting one when none answers, and returns its reply."""
-    assert isinstance(request, dict) and "op" in request, f"request {request!r} names no op; ask for one"
-    path = socket_path(project, root)
-    started = False
-    address = str(path)
-    for _ in range(int(START_SECONDS / TICK_SECONDS) + 1):
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as client:
-                client.connect(address)
-                client.sendall(json.dumps(request).encode() + b"\n")
-                reply = json.loads(client.makefile("rb").readline())
-            assert isinstance(reply, dict), f"the daemon at {path} replied {reply!r}, not an object"
-            return reply
-        except (FileNotFoundError, ConnectionRefusedError):
-            if not started:
-                start(project, root)
-                started = True
-            time.sleep(TICK_SECONDS)
-    raise ConfigurationError(f"no overwatch daemon answered at {path} within {START_SECONDS:.0f}s; run {Path(__file__).name} serve {project} to see why")
 
 
 def latest(project: Path, root: Path, op: str = "latest") -> list[Report]:
@@ -433,7 +387,7 @@ def main() -> None:
     parser.add_argument("--idle", type=float, default=IDLE_SECONDS, help="seconds with no client before the daemon stops")
     args = parser.parse_args()
     assert args.action in ("serve", "latest"), f"argparse let through action {args.action!r}"
-    root = data_root(args.data or os.environ.get("PLUGIN_DATA"))
+    root = Path(data_root(args.data or os.environ.get("PLUGIN_DATA")))
     project = args.project.resolve()
     if args.action == "serve":
         # Killing the daemon ends it as running out of clients does, stopping its watchers on the way out.

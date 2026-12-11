@@ -12,7 +12,8 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Any, Required, TypedDict
 
-from unix import is_private, on_path
+from client import ConfigurationError, is_private
+from unix import on_path
 
 
 OVERRIDE_PATH = ".overwatch.json"
@@ -53,10 +54,6 @@ SEARCH_DEPTH: int = TABLE["search"]["depth"]
 
 
 SEARCH_SKIP: frozenset[str] = frozenset(TABLE["search"]["skip"])
-
-
-class ConfigurationError(Exception):
-    """The project, its .overwatch.json or the hook event cannot be used; the message says what to change."""
 
 
 def read_override(cwd: Path) -> dict[str, Any]:

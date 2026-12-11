@@ -9,7 +9,6 @@ import fcntl
 import os
 import selectors
 import shutil
-import stat
 from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -64,16 +63,6 @@ def try_exclusive(descriptor: int) -> bool:
         return False
     assert os.fstat(descriptor) is not None, f"lock descriptor {descriptor} closed while it was locked"
     return True
-
-
-def is_private(path: Path) -> bool:
-    """Whether the existing file or directory at path is the current user's alone to change: owned by them, and not
-    writable by its group or anyone else."""
-    status, user = path.stat(), os.getuid()
-    private = status.st_uid == user and not status.st_mode & (stat.S_IWGRP | stat.S_IWOTH)
-    assert status.st_uid >= 0 and user >= 0, f"{path} has owner id {status.st_uid} and the user id {user}; read them with stat and getuid"
-    assert not private or status.st_uid == user, f"{path} owned by {status.st_uid} was called private for user {user}; compare the owner first"
-    return private
 
 
 def on_path(name: str) -> bool:

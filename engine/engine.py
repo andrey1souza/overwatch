@@ -26,10 +26,11 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, replace
 from typing import Any
 
+import client
 from gating import PolicyError, brings_in_files, protected_checks, read_gate, tool_command
 from triage import InventoryError, parse_check, parse_inventory
 from records import TIMED_OUT, Checking, Event, Read, First, Report, Session, Settled, State, Step, digest_of
-from sessions import data_root, in_data, load_state, locked, save_state, state_path, touched_path, write_log
+from sessions import in_data, load_state, locked, save_state, state_path, touched_path, write_log
 from running import run_persistent_checks
 from messages import SUMMARY_DECORATION, context_output, environment_message, failing_suffix, failure_message, failure_status, gate_reason, is_regression, known_failures, recovery_message, report_key
 from workspace import commit_of, fingerprint, is_committed, repository_of
@@ -220,12 +221,12 @@ def new_environment(reports: tuple[Report, ...] | list[Report], told: tuple[str,
     return fresh
 
 
-def process_event(event: Event, root: Path, settled: Settled | None = None) -> dict[str, Any]:
+def process_event(event: Event, root: Path, settled: Settled | None = None, repository: Path | None = None) -> dict[str, Any]:
     """The hook output for one event, saving the state it leaves in root. Hooks of one session can run at once, so
     each holds the session's lock from reading the state to saving it: the next one waits, then sees the saved
-    fingerprint and reuses the results instead of running the checks again. settled gives the watchers' settled
-    reports where the daemon answers the event."""
-    cwd = repository_of(Path(event.cwd or os.getcwd()).resolve())
+    fingerprint and reuses the results instead of running the checks again. Where the daemon answers the event,
+    settled gives its watchers' settled reports and repository the git repository it found holds the event."""
+    cwd = repository if repository is not None else repository_of(Path(event.cwd or os.getcwd()).resolve())
     if cwd is None:
         return {}
     # Inspection and repair calls need no check state. Do not queue them behind
@@ -401,41 +402,17 @@ def guarded(answer: Callable[[], dict[str, Any]]) -> dict[str, Any]:
     except (ConfigurationError, PolicyError) as error:
         return {"systemMessage": f"overwatch: {error}"}
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as error:
-        print(f"overwatch: unexpected {type(error).__name__}: {error}", file=sys.stderr)
-        return {"systemMessage": f"overwatch: unexpected error: {error}; report it at "
-                                 "https://github.com/benomahony/overwatch/issues with the hook event"}
+        return client.told(error)
     assert isinstance(output, dict), f"answering the event gave {type(output).__name__}; return the hook output as a dict"
     return output
 
 
-def answer_event(event: Event, root: Path, settled: Settled) -> dict[str, Any]:
-    """The hook output for event as the project's daemon answers it, with settled giving its watchers' settled reports,
-    or the system message for the problem that stopped it."""
-    assert root.is_absolute(), f"answer_event was given data directory {root}; pass what data_root returned"
+def answer_event(event: Event, root: Path, settled: Settled, repository: Path) -> dict[str, Any]:
+    """The hook output for event, from the git repository at repository, as the project's daemon answers it, with
+    settled giving its watchers' settled reports, or the system message for the problem that stopped it."""
+    assert root.is_absolute() and repository.is_absolute(), f"answer_event was given data directory {root} and repository {repository}; resolve both"
     assert callable(settled), f"answer_event was given {type(settled).__name__} for the settled reports; pass the daemon's"
-    return guarded(lambda: process_event(event, root, settled))
-
-
-def hook_output(value: object, root: Path) -> dict[str, Any]:
-    """The output for value, a host's hook event, which this process hands to its project's daemon, keeping session
-    state in root, to answer, starting one when none runs; nothing for an event outside a git repository, which
-    overwatch does not check."""
-    import daemon
-    assert root.is_absolute(), f"hook_output was given data directory {root}; pass what data_root returned"
-    event = event_from(value)
-    cwd = Path(event.cwd or os.getcwd()).resolve()
-    project = repository_of(cwd)
-    if project is None:
-        return {}
-    assert isinstance(value, dict), f"event_from accepted a {type(value).__name__}; it reads only JSON objects"
-    reply = daemon.ask(project, root, {"op": "event", "event": {**value, "cwd": str(cwd)}})
-    if "error" in reply:
-        raise ConfigurationError(f"the overwatch daemon for {project} refused the event: {reply['error']}")
-    output = reply.get("output")
-    if not isinstance(output, dict):
-        raise ConfigurationError(f"the overwatch daemon for {project} answered {reply!r} with no hook output; restart it")
-    assert "error" not in reply, f"the daemon for {project} gave both an error and hook output in {reply!r}"
-    return output
+    return guarded(lambda: process_event(event, root, settled, repository))
 
 
 def main() -> None:
@@ -444,15 +421,15 @@ def main() -> None:
     process, through the pipe it holds, so no one else can write it. Every problem is told to the host in that
     output, as a system message it shows the user: a mistake in .overwatch.json, its gate or the event as the error
     says. An unexpected error is also written to stderr, where the host logs it."""
-    if sys.argv[1:] == ["follow"]:
+    arguments = sys.argv[1:]
+    assert arguments in ([], ["follow"]), f"engine.py was run with {arguments}; run it with follow, or with nothing as a hook"
+    if arguments == ["follow"]:
         parent = os.getppid()
-        for output in follow(event_from(read_value()), data_root(os.environ.get("PLUGIN_DATA")), parent):
+        assert parent > 1, f"engine.py follow has parent {parent}; run it from the host whose session it follows"
+        for output in follow(event_from(read_value()), Path(client.data_root(os.environ.get("PLUGIN_DATA"))), parent):
             print(json.dumps(output), flush=True)
         return
-    output = json.dumps(guarded(lambda: hook_output(read_value(), data_root(os.environ.get("PLUGIN_DATA")))))
-    assert output.startswith("{"), f"hook output {output[:40]} is not a JSON object; return a dict from process_event"
-    assert "\n" not in output, "hook output spans lines; print it as one JSON line"
-    print(output)
+    client.main()
 
 
 if __name__ == "__main__":

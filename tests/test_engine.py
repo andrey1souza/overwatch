@@ -16,6 +16,7 @@ from unittest.mock import patch
 from codex_hook import CodexHook, barrier_script, fixture_report, mkdir, read, tool_script, write
 from paths import ROOT
 import discovery
+import client
 import engine
 import reading
 import records
@@ -42,7 +43,7 @@ ZANITY_FAILING = "".join(
 class CodexHookTests(CodexHook):
     def test_inspection_does_not_wait_for_running_checks(self) -> None:
         """A baseline holding the session lock must not prevent inspection tools."""
-        root = engine.data_root(str(self.data))
+        root = Path(client.data_root(str(self.data)))
         event = engine.Event("PreToolUse", "session-1", str(self.cwd), "Bash", {"command": "git status"})
         with engine.locked(engine.state_path(event, self.cwd, root), root):
             output, _ = self.call("PreToolUse", tool_name="Bash", tool_input={"command": "git status"})

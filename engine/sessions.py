@@ -17,7 +17,7 @@ from contextlib import contextmanager
 from discovery import ConfigurationError
 from messages import report_key
 from records import REBUILT, Event, Report, Session, State, StateError, digest_of, state_from, state_json
-from unix import exclusive, is_private
+from unix import exclusive
 
 
 @contextmanager
@@ -38,22 +38,6 @@ def locked(path: Path, root: Path) -> Iterator[Session]:
             yield session
     finally:
         os.close(descriptor)
-
-
-def data_root(given: str | None) -> Path:
-    """The directory overwatch keeps session state in, resolved and made when missing: given, the PLUGIN_DATA the
-    agent host passes the hook, else ~/.cache/overwatch. A directory another user owns or can write is refused, so no
-    one else can plant or read the state, and a relative one, so state never lands relative to wherever the hook
-    was started."""
-    if given is not None and not Path(given).is_absolute():
-        raise ConfigurationError(f"PLUGIN_DATA is {given!r}, not an absolute path; set it to the plugin's data directory")
-    root = Path(given or Path.home() / ".cache" / "overwatch").resolve()
-    root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    if not is_private(root):
-        raise ConfigurationError(f"data directory {root} is owned or writable by another user; set PLUGIN_DATA to a directory only you can write")
-    assert root.is_absolute(), f"data root {root} is relative; resolve it"
-    assert root == root.resolve(), f"data root {root} still holds a link or a parent step; resolve it"
-    return root
 
 
 def in_data(path: Path, root: Path) -> Path:

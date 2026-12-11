@@ -15,6 +15,7 @@ from pathlib import Path
 
 import paths
 import daemon
+import client
 import engine
 from daemons import eventually, stop_daemons
 
@@ -65,7 +66,7 @@ class DaemonTests(unittest.TestCase):
         """A daemon for the project on a thread of the test's, once its socket answers."""
         thread = threading.Thread(target=daemon.serve, args=(self.project, self.data, idle), daemon=True)
         thread.start()
-        eventually(lambda: daemon.socket_path(self.project, self.data).exists(), bool)
+        eventually(lambda: Path(client.socket_path(self.project, self.data)).exists(), bool)
         return thread
 
     def summaries(self) -> list[str]:
@@ -89,7 +90,7 @@ class DaemonTests(unittest.TestCase):
 
     def daemon_pid(self) -> int:
         """The process id the project's daemon wrote into the lock it holds."""
-        lock = daemon.socket_path(self.project, self.data).with_suffix(".lock")
+        lock = Path(client.socket_path(self.project, self.data)).with_suffix(".lock")
         return int(eventually(lambda: lock.read_text().strip() if lock.exists() else "", bool))
 
     def test_latest_follows_the_watch_commands_newest_build(self) -> None:
@@ -111,7 +112,7 @@ class DaemonTests(unittest.TestCase):
         pid = self.watcher_pid()
         thread.join(timeout=10)
         self.assertFalse(thread.is_alive())
-        self.assertFalse(daemon.socket_path(self.project, self.data).exists())
+        self.assertFalse(Path(client.socket_path(self.project, self.data)).exists())
         with self.assertRaises(ProcessLookupError):
             os.kill(pid, 0)
 
@@ -121,7 +122,7 @@ class DaemonTests(unittest.TestCase):
         self.assertNotEqual(holder, os.getpid())
         os.kill(holder, signal.SIGTERM)
         eventually(lambda: self.alive(watcher), lambda alive: not alive)
-        eventually(lambda: daemon.socket_path(self.project, self.data).exists(), lambda exists: not exists)
+        eventually(lambda: Path(client.socket_path(self.project, self.data)).exists(), lambda exists: not exists)
 
     def watch_with(self, source: str) -> None:
         """Makes the project's only watcher run source, a Python script, in place of the fixture watcher."""
@@ -272,7 +273,7 @@ class DaemonTests(unittest.TestCase):
         self.assertIsInstance(reply.get("output"), dict)
         self.assertTrue(thread.is_alive())
 
-    def test_the_engine_hook_hands_its_event_to_the_daemon(self) -> None:
+    def test_the_client_hands_a_hook_event_to_the_daemon(self) -> None:
         self.transient(f"""
             import os
             from pathlib import Path
@@ -280,7 +281,7 @@ class DaemonTests(unittest.TestCase):
             print("RESULT: PASS", flush=True)
             """)
         self.addCleanup(stop_daemons, self.data)
-        output = engine.hook_output(self.event("SessionStart"), self.data)
+        output = client.answer(self.event("SessionStart"), str(self.data))
         self.assertNotIn("systemMessage", output)
         self.assertEqual(self.check_parent(), self.daemon_pid())
         self.assertNotEqual(self.daemon_pid(), os.getpid())
