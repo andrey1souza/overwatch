@@ -123,6 +123,8 @@ process can change the workspace at any time without committing; OutsideEdit
 advances head the same way but marks nothing. An external head change moves both,
 invalidates the baseline and unread results, and starts the session's edits
 afresh. QuietElapses starts the next check; Tick advances its timeout clock.
+A change during a check does not restart that clock: the timeout counts from the
+start of the run that was waiting when the change came.
 A change can start no check, as an edit to a file the watch command does not read.
 Absorb ends the quiet period of such a change when a baseline exists and the
 latest result already equals the outcome at head.
@@ -148,13 +150,13 @@ HeadMoves ==
     /\ baseline' = NoBaseline /\ touched' = FALSE /\ own' = {}
     /\ quiet' = TRUE /\ pending' = <<>>
     /\ from' = IF busy THEN head + 1 ELSE from
-    /\ elapsed' = IF busy THEN 0 ELSE elapsed
+    /\ elapsed' = elapsed
     /\ UNCHANGED <<truth, busy, installed, produced, consumed, report, wasFailing, outbox,
                    told, flush, turn, toldThisTurn, promptQueued, knows, edited>>
 
 QuietElapses ==
     /\ quiet /\ installed
-    /\ quiet' = FALSE /\ busy' = TRUE /\ from' = head /\ elapsed' = 0
+    /\ quiet' = FALSE /\ busy' = TRUE /\ from' = head /\ elapsed' = IF busy THEN elapsed ELSE 0
     /\ UNCHANGED <<truth, head, based, installed, produced, consumed, pending,
                    report, baseline, wasFailing, outbox, told, flush, turn,
                    toldThisTurn, promptQueued, knows, edited, touched, own>>
