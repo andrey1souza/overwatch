@@ -14,6 +14,11 @@ end
 
 local zig, python = overwatch.WATCHERS[1], overwatch.WATCHERS[2]
 
+local MS_PER_SECOND = 1000
+local SIGTERM, SIGKILL = 15, 9
+local engine_grace_seconds = tonumber(table.concat(vim.fn.readfile(root .. '/engine/running.py'), '\n'):match('TERMINATE_GRACE = (%d+)'), 10)
+local BEFORE_GRACE_MS = engine_grace_seconds * MS_PER_SECOND - 1
+
 local PYTEST_FAILING = [[
 tests/test_add.py:9: AssertionError
 =========================== short test summary info ============================
@@ -284,8 +289,8 @@ it('a save made while the suite reruns stops that run and starts another', funct
   local stale = fake.children.sh
   stale.output(nil, 'result: FAILED stale\n')
   overwatch.changed()
-  fake.flush()
-  eq(stale.killed, 15)
+  fake.flush(BEFORE_GRACE_MS)
+  eq(stale.killed, SIGTERM)
   stale.exit({ code = 0, signal = 15 })
   fake.flush()
   eq(fake.starts.sh, 3)
@@ -321,6 +326,51 @@ it('a suite run that outlives its timeout is stopped and fails as a timeout', fu
   run_to_end('sh', 'result: ok\n', 0)
   eq(overwatch.status(), 'overwatch sh ✓ result: ok')
   overwatch.stop()
+end)
+
+--- Starts a timing-out check that ignores the terminate request, and returns it with the timer made for the grace.
+local function time_out_a_check(timeout)
+  fake.reset()
+  local dir = project(vim.fn.tempname(), { name = 'sh', baseline = { 'sh', '-c', 'cat result' }, summary = '^result: .*$', failed = 'FAILED', timeout = timeout })
+  overwatch.start(dir)
+  local clock = fake.timers[1]
+  local hung = fake.children.sh
+  fake.now = clock.due
+  local before = #fake.timers
+  clock.callback()
+  eq(hung.killed, SIGTERM)
+  eq(#fake.timers, before + 1)
+  return hung, fake.timers[#fake.timers]
+end
+
+it('a check that ignores the terminate request is killed once the grace passes', function()
+  local hung, grace = time_out_a_check(600)
+  eq(engine_grace_seconds ~= nil, true)
+  eq(grace.due, fake.now + engine_grace_seconds * MS_PER_SECOND)
+  grace.callback()
+  eq(hung.killed, SIGKILL)
+  overwatch.stop()
+end)
+
+it('a check that exits on the terminate request is not killed after the grace', function()
+  local hung, grace = time_out_a_check(600)
+  hung.exit({ code = 143, signal = SIGTERM })
+  grace.callback()
+  eq(hung.killed, SIGTERM)
+  overwatch.stop()
+end)
+
+it('stopping overwatch kills a check that ignores the terminate request once the grace passes', function()
+  fake.reset()
+  local dir = project(vim.fn.tempname(), { name = 'sh', baseline = { 'sh', '-c', 'cat result' }, summary = '^result: .*$', failed = 'FAILED' })
+  overwatch.start(dir)
+  local hung = fake.children.sh
+  overwatch.stop()
+  eq(hung.killed, SIGTERM)
+  local grace = fake.timers[#fake.timers]
+  eq(grace.due, fake.now + engine_grace_seconds * MS_PER_SECOND)
+  grace.callback()
+  eq(hung.killed, SIGKILL)
 end)
 
 it('the tree below the watch command holds its descendants, and a compile is work where a banner is not', function()

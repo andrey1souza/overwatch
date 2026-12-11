@@ -51,13 +51,14 @@ function M.install()
   assert(vim.system ~= real.system and vim.uv.new_timer ~= real.new_timer, 'the fake editor did not replace vim.system and vim.uv.new_timer')
 end
 
---- Runs the callback of every timer due within the horizon until none is left, as the editor would once each delay
---- passed.
-function M.flush()
+--- Runs the callback of every timer due within horizon_ms, FLUSH_HORIZON_MS unless given, until none is left, as the
+--- editor would once each delay passed.
+function M.flush(horizon_ms)
+  horizon_ms = horizon_ms or FLUSH_HORIZON_MS
   for _ = 1, 20 do
     local ran = 0
     for _, timer in ipairs(M.timers) do
-      if timer.callback and (timer.every or 0) == 0 and timer.due - M.now <= FLUSH_HORIZON_MS then
+      if timer.callback and (timer.every or 0) == 0 and timer.due - M.now <= horizon_ms then
         local fn = timer.callback
         timer.callback = nil
         fn()

@@ -18,12 +18,16 @@ local QUIET_MS = 400
 
 local CHECK_TIMEOUT_SECONDS = 540
 local MS_PER_SECOND = 1000
+local TERMINATE_GRACE_SECONDS = 3
+local SIGTERM, SIGKILL = 15, 9
 local TIMED_OUT = 'timeout'
 
 -- A watcher that ends within this long of its start counts as a quick exit and waits before it restarts: this long
 -- after the first, doubling after each further one. After GIVE_UP_AFTER in a row, only :OverwatchStart restarts it.
 M.RETRY_MS = 30000
 local GIVE_UP_AFTER = 3
+
+local has_exited = setmetatable({}, { __mode = 'k' })
 
 -- Each run is one watcher at work: its process, its part of the status line, and its rerun after saves.
 local state = { cwd = nil, runs = {} }
@@ -177,6 +181,18 @@ local function report_broken(run, argv, why, output)
   vim.notify(('overwatch: %s %s\n%s'):format(command_line(argv), why, tail), vim.log.levels.ERROR)
 end
 
+--- Asks process to stop, and kills it when it is still running TERMINATE_GRACE_SECONDS later.
+local function terminate(process)
+  assert(process ~= nil and type(process.kill) == 'function', ('terminate was given %s; pass a process vim.system started'):format(vim.inspect(process)))
+  process:kill(SIGTERM)
+  local grace = vim.uv.new_timer()
+  grace:start(TERMINATE_GRACE_SECONDS * MS_PER_SECOND, 0, vim.schedule_wrap(function()
+    if not has_exited[process] then process:kill(SIGKILL) end
+    grace:close()
+  end))
+  assert(grace ~= nil, 'terminate started no grace timer')
+end
+
 --- Starts argv, handing each chunk of output to on_output on the main loop.
 local function spawn(run, argv, on_output, on_exit)
   assert(state.cwd ~= nil, ('%s was spawned before start set the project directory'):format(run.watcher.name))
@@ -186,7 +202,10 @@ local function spawn(run, argv, on_output, on_exit)
     if data then vim.schedule(function() on_output(data) end) end
   end
   local cwd = run.watcher.dir and (state.cwd .. '/' .. run.watcher.dir) or state.cwd
-  local ok, process = pcall(vim.system, argv, { cwd = cwd, env = run.watcher.env, stdout = read, stderr = read }, function(result)
+  local process
+  local ok
+  ok, process = pcall(vim.system, argv, { cwd = cwd, env = run.watcher.env, stdout = read, stderr = read }, function(result)
+    has_exited[process] = true
     vim.schedule(function() on_exit(result) end)
   end)
   if not ok then
@@ -223,7 +242,7 @@ local function run_once(run, argv, done, is_stale)
   end
   start_clock(run, function()
     is_expired = true
-    process:kill(15)
+    terminate(process)
     if not (is_stale and is_stale()) then deliver(run, timeout_report(run, argv)) end
   end)
 end
@@ -238,7 +257,7 @@ local function rerun_on_save(run)
     if is_busy then
       assert(run.process ~= nil, ('%s is busy with no process to stop; run_once clears busy when its run ends'):format(run.watcher.name))
       is_pending = true
-      run.process:kill(15)
+      terminate(run.process)
       return
     end
     is_busy, is_pending = true, false
@@ -405,7 +424,7 @@ function M.stop()
   state.runs = {}
   for _, run in ipairs(runs) do
     local process = run.process
-    if process then process:kill(15) end
+    if process then terminate(process) end
     for _, timer in ipairs({ run.clock, run.sampler }) do
       timer:stop()
       timer:close()
