@@ -62,9 +62,10 @@ SETTLE_SECONDS = 1.0
 
 
 def socket_path(project: Path, root: Path) -> Path:
-    """Where the daemon for project listens: in root, named by a digest of the project, so neither shapes the path."""
+    """Where the daemon for project listens: in root, named by a digest of the project, so neither shapes the path.
+    engine/check.js names it the same way, from the first 20 hex digits of the SHA-256 of the project's path."""
     assert project.is_absolute() and root.is_absolute(), f"project {project} or data directory {root} is relative; resolve both"
-    digest = hashlib.blake2b(os.fsencode(str(project)), digest_size=10).hexdigest()
+    digest = hashlib.sha256(os.fsencode(str(project))).hexdigest()[:20]
     path = in_data(root / f"daemon-{digest}.sock", root)
     assert path.parent == root, f"daemon socket {path} is outside {root}; name it by digest alone"
     assert len(os.fsencode(str(path))) < 104, f"daemon socket {path} is too long for a Unix socket address; use a shorter data directory"
