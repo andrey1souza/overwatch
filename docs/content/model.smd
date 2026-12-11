@@ -75,7 +75,7 @@ Both scripts contain input programs; TLC computes the expected observations.
 - Claude runs the production `register` hook chain under Node, connected to the real daemon over its socket.
 - Codex uses real hook processes, commands, and file-backed state, including lock contention.
 - OpenCode and Pi run native callbacks through the real shared checker. Held-check requests, deferred context, persistent status, and correction counts are observed at their public callbacks.
-- Neovim runs the real watcher callbacks with controlled process I/O, checking status, editor actions, and late callbacks after shutdown.
+- Neovim runs the plugin against a real daemon and fake checks, checking status, editor actions, and that a reply arriving after shutdown changes nothing.
 
 CI model-checks both layers and the lifecycle instance, verifies generated expectations, and runs all six adapters.
 Changes should fix code against the contracts.

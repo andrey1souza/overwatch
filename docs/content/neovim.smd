@@ -6,11 +6,12 @@
 ---
 
 
-The same test watchers run beside Neovim (zanity does not; its own `zanity lsp` gives Neovim its findings on save): the full suite first, then the watcher, with no agent involved.
-The latest result of each language's watcher is in `require('overwatch').status()`, every failing build goes into one quickfix list (`:copen`), titled with the watchers whose builds failed and cleared of each one as it goes green.
-A watcher with no `argv` reruns `baseline` after every save, stopping a run that a newer save has overtaken.
-A watcher that exits is restarted as it is in Claude Code, at once or after 30 and then 60 seconds; after three quick exits in a row it stays stopped, with what it last printed, until `:OverwatchStart`.
-It starts with Neovim in a project that has a watcher; `:OverwatchStart` and `:OverwatchStop` start and stop it.
+The same checks run beside Neovim, with no agent involved: the plugin is a client of the project's overwatch daemon, the one the agent hosts use, so an editor and an agent in the same project share one set of watchers.
+The plugin needs `python3` on `PATH` to start the daemon.
+The latest result of each check is in `require('overwatch').status()`, and every failing build goes into one quickfix list (`:copen`), titled with the checks that failed and cleared of each one as it goes green.
+After each save the daemon checks again: a watch command's next build, and a check with no `argv` run again.
+When the daemon cannot read the project's watchers, the status line says why and the plugin tells you once.
+It starts with Neovim in a git repository; `:OverwatchStart` and `:OverwatchStop` start and stop it.
 
 ```lua
 vim.pack.add({ "https://github.com/benomahony/overwatch" })

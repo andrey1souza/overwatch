@@ -26,7 +26,7 @@ Both layers share `FailurePolicy.tla`.
 Host differences are explicit: OpenCode 1 warns at idle, Pi continues, OpenCode 2 queues a correction, Codex and Claude guard completion, and Neovim has no agent gates.
 
 TLC computes the expected observations for the result and host-contract replays; CI rejects stale generated fixtures.
-The replays exercise production hooks, native callbacks, real shared-checker processes, held session locks, and Neovim watcher callbacks.
+The replays exercise production hooks, native callbacks, real shared-checker processes, held session locks, and the Neovim client against a real daemon.
 The spec documents the model bounds, composition assumptions, and each host's observable channels.
 
 ```sh
@@ -39,7 +39,6 @@ node --test tests/test_model_integrations.mjs  # native integration callbacks wi
 node --test tests/test_integration_contract.mjs  # scoped guards, contention, delivery, and lifecycle
 node --test tests/test_agents.mjs  # pi, opencode and codex against a scripted model; npm install --no-save @copilotkit/aimock first
 nvim --headless -l tests/overwatch_spec.lua
-nvim --headless -l tests/model_spec.lua  # model-derived stream replays
 nvim --headless -l tests/integration_contract_spec.lua  # editor host contract
 claude plugin validate .
 claude plugin test .

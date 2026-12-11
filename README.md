@@ -109,7 +109,7 @@ Codex, OpenCode, and Pi keep each watch command running in one daemon per projec
 ## Per-project override
 
 `.overwatch.json` at the project root, every field optional.
-Claude Code, Codex, OpenCode, Pi, and Neovim all read it; `summary` and `failed` are JavaScript-style regexes, which the Neovim plugin translates.
+Claude Code, Codex, OpenCode, Pi, and Neovim all read it through the project's daemon; `summary` and `failed` are regular expressions.
 
 ```json
 {
@@ -128,7 +128,7 @@ The override is read only at the project's root.
 `watchers` configures any entry of `watchers.json` by its name, test watchers and checkers alike, in a polyglot project or a monorepo too, where a sub-project's watcher takes its entry's settings.
 Each takes `enabled`, `argv`, `baseline`, `summary`, `failed`, `env`, variables set for its commands over overwatch's own and merged over the entry's, `timeout`, the seconds a check may run before it reports `timeout`, 540 unless set, and `settle`, the seconds a watch command must stay inactive before Codex, OpenCode, and Pi take its latest report as covering the files, 1 unless set, for a tool that waits longer than that before it rebuilds; the top level takes `timeout` and `settle` too, for the project's own watcher.
 A check that times out has a new failure, never inherited, and holds completion and protected actions like any other.
-Codex, OpenCode, and Pi honour `timeout` today; Claude Code and Neovim accept it and do not yet time a check out.
+Every host honours `timeout`, since the daemon runs every check.
 An entry turned off gives way to the next of its language, so turning off `vitest` runs `jest` or `bun` when the project has one.
 The top-level fields above apply after these.
 Codex, OpenCode, and Pi refuse a setting of the wrong type, or a field it does not take, and name it.
@@ -309,11 +309,12 @@ The dedicated Neovim guide covers the quickfix list, status line, and commands.
 
 ## Neovim
 
-The same test watchers run beside Neovim (zanity does not; its own `zanity lsp` gives Neovim its findings on save): the full suite first, then the watcher, with no agent involved.
-The latest result of each language's watcher is in `require('overwatch').status()`, every failing build goes into one quickfix list (`:copen`), titled with the watchers whose builds failed and cleared of each one as it goes green.
-A watcher with no `argv` reruns `baseline` after every save, stopping a run that a newer save has overtaken.
-A watcher that exits is restarted as it is in Claude Code, at once or after 30 and then 60 seconds; after three quick exits in a row it stays stopped, with what it last printed, until `:OverwatchStart`.
-It starts with Neovim in a project that has a watcher; `:OverwatchStart` and `:OverwatchStop` start and stop it.
+The same checks run beside Neovim, with no agent involved: the plugin is a client of the project's overwatch daemon, the one the agent hosts use, so an editor and an agent in the same project share one set of watchers.
+The plugin needs `python3` on `PATH` to start the daemon.
+The latest result of each check is in `require('overwatch').status()`, and every failing build goes into one quickfix list (`:copen`), titled with the checks that failed and cleared of each one as it goes green.
+After each save the daemon checks again: a watch command's next build, and a check with no `argv` run again.
+When the daemon cannot read the project's watchers, the status line says why and the plugin tells you once.
+It starts with Neovim in a git repository; `:OverwatchStart` and `:OverwatchStop` start and stop it.
 
 ```lua
 vim.pack.add({ "https://github.com/benomahony/overwatch" })
@@ -342,7 +343,7 @@ Both layers share `FailurePolicy.tla`.
 Host differences are explicit: OpenCode 1 warns at idle, Pi continues, OpenCode 2 queues a correction, Codex and Claude guard completion, and Neovim has no agent gates.
 
 TLC computes the expected observations for the result and host-contract replays; CI rejects stale generated fixtures.
-The replays exercise production hooks, native callbacks, real shared-checker processes, held session locks, and Neovim watcher callbacks.
+The replays exercise production hooks, native callbacks, real shared-checker processes, held session locks, and the Neovim client against a real daemon.
 The spec documents the model bounds, composition assumptions, and each host's observable channels.
 
 ```sh
@@ -355,7 +356,6 @@ node --test tests/test_model_integrations.mjs  # native integration callbacks wi
 node --test tests/test_integration_contract.mjs  # scoped guards, contention, delivery, and lifecycle
 node --test tests/test_agents.mjs  # pi, opencode and codex against a scripted model; npm install --no-save @copilotkit/aimock first
 nvim --headless -l tests/overwatch_spec.lua
-nvim --headless -l tests/model_spec.lua  # model-derived stream replays
 nvim --headless -l tests/integration_contract_spec.lua  # editor host contract
 claude plugin validate .
 claude plugin test .
