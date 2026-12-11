@@ -296,19 +296,42 @@ class Server(socketserver.ThreadingUnixStreamServer):
 
 
 class Answers(socketserver.StreamRequestHandler):
-    """Reads one JSON request line from a client and writes the daemon's reply as one JSON line."""
+    """Reads one request from a client and writes the daemon's reply: a JSON line answered with a JSON line, or an
+    HTTP POST whose body is that JSON, answered over HTTP, as a host that can only fetch over a socket asks."""
 
     def handle(self) -> None:
         server = self.server
         assert isinstance(server, Server), f"answers came through {type(server).__name__}, not the daemon's Server"
         line = self.rfile.readline()
+        http = line.startswith(b"POST ")
+        body = self.http_body() if http else line
         try:
-            request = json.loads(line or b"{}")
+            request = json.loads(body or b"{}")
         except json.JSONDecodeError as error:
             request = {"op": f"unreadable request: {error}"}
+        unreadable = not isinstance(request, dict) or str(request.get("op", "")).startswith("unreadable request")
         reply = server.daemon.answer(request if isinstance(request, dict) else {"op": repr(request)})
-        self.wfile.write(json.dumps(reply).encode() + b"\n")
         assert isinstance(reply, dict), f"the daemon replied {reply!r}, not an object"
+        payload = json.dumps(reply).encode()
+        if http:
+            status = b"400 Bad Request" if unreadable else b"200 OK"
+            self.wfile.write(b"HTTP/1.1 " + status + b"\r\nContent-Type: application/json\r\nContent-Length: "
+                             + str(len(payload)).encode() + b"\r\nConnection: close\r\n\r\n" + payload)
+        else:
+            self.wfile.write(payload + b"\n")
+
+    def http_body(self) -> bytes:
+        """The body of the HTTP request whose request line was just read: its headers read past, then as many bytes as
+        its Content-Length gives; none when it gives none."""
+        length = 0
+        while (header := self.rfile.readline()) not in (b"\r\n", b"\n", b""):
+            name, _, value = header.decode("latin-1").partition(":")
+            if name.strip().lower() == "content-length" and value.strip().isdigit():
+                length = int(value.strip())
+        assert length >= 0, f"an HTTP request gave Content-Length {length}"
+        body = self.rfile.read(length) if length else b""
+        assert len(body) <= length, f"read {len(body)} bytes of a {length}-byte body"
+        return body
 
 
 def serve(project: Path, root: Path, idle: float) -> None:
@@ -378,15 +401,35 @@ def next_reports(project: Path, root: Path, since: int, wait: float) -> tuple[in
     return generation, reports
 
 
+def connect(cwd: Path, root: Path) -> dict[str, str]:
+    """The git repository holding cwd and the socket its daemon answers on, once one is running there, started when
+    none was; nothing outside a repository, which overwatch does not check."""
+    assert cwd.is_absolute() and root.is_absolute(), f"connect was given {cwd} and data directory {root}; resolve both"
+    project = repository_of(cwd)
+    if project is None:
+        return {}
+    reply = ask(project, root, {"op": "latest"})
+    assert isinstance(reply, dict), f"the daemon for {project} replied {reply!r}, not an object"
+    return {"project": str(project), "socket": socket_path(project, root)}
+
+
 def main() -> None:
-    """`daemon.py serve PROJECT --data DIR` runs a daemon; `daemon.py latest PROJECT --data DIR` prints its reports."""
+    """`daemon.py serve PROJECT --data DIR` runs a daemon; `daemon.py latest PROJECT --data DIR` prints its reports;
+    `daemon.py connect DIR --data DIR` prints the project holding a directory and the socket of its running daemon."""
     parser = argparse.ArgumentParser(description="Run or ask a project's overwatch daemon.")
-    parser.add_argument("action", choices=("serve", "latest"))
+    parser.add_argument("action", choices=("serve", "latest", "connect"))
     parser.add_argument("project", type=Path)
     parser.add_argument("--data", default=None, help="the data directory; PLUGIN_DATA or ~/.cache/overwatch when left out")
     parser.add_argument("--idle", type=float, default=IDLE_SECONDS, help="seconds with no client before the daemon stops")
     args = parser.parse_args()
-    assert args.action in ("serve", "latest"), f"argparse let through action {args.action!r}"
+    assert args.action in ("serve", "latest", "connect"), f"argparse let through action {args.action!r}"
+    if args.action == "connect":
+        # Every problem is printed as the daemon replies with one, so the host that asked can tell the user.
+        try:
+            print(json.dumps(connect(args.project.resolve(), Path(data_root(args.data or os.environ.get("PLUGIN_DATA"))))))
+        except ConfigurationError as error:
+            print(json.dumps({"error": str(error)}))
+        return
     root = Path(data_root(args.data or os.environ.get("PLUGIN_DATA")))
     project = args.project.resolve()
     if args.action == "serve":
