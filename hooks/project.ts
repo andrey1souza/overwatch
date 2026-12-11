@@ -7,15 +7,16 @@ import { assert } from './assert'
 import {
   CHECKERS,
   LANGUAGES,
+  OVERRIDE_PATH,
   SEARCH,
   WATCHERS,
   applyOverride,
   configure,
   languageOf,
   overrideWatcher,
+  type Override,
   type Watcher,
 } from './watchers'
-import { ConfigurationError, OVERRIDE_PATH, checkEnabled, isKind, type Override } from './override'
 
 /** Where `path` lands once its links are followed; the path itself when it cannot be resolved. */
 export async function realPath($: EngineInterface, path: string): Promise<string> {
@@ -93,21 +94,15 @@ export async function isCommitted($: EngineInterface, root: string, from: string
   return isReached
 }
 
-/** The project's .overwatch.json in cwd, or no override when it has none; a file that is not a JSON object is a ConfigurationError. */
+/** The project's .overwatch.json in cwd, or no override when it has none or it is not JSON. */
 export async function readOverride($: EngineInterface, cwd: string): Promise<Override> {
   assert(cwd !== '' && !cwd.endsWith(`/${OVERRIDE_PATH}`), `readOverride was given ${cwd}; pass the project's directory`)
-  const path = `${cwd}/${OVERRIDE_PATH}`
-  const text = await $.fs.read(path).catch(() => undefined)
-  if (text === undefined) return {}
-  let override: unknown
-  try {
-    override = JSON.parse(text)
-  } catch (error) {
-    throw new ConfigurationError(`could not read ${path}: ${(error as Error).message}; fix the JSON in it`)
-  }
-  if (!isKind('object', override)) throw new ConfigurationError(`${path} must contain a JSON object`)
-  assert(path.endsWith(`/${OVERRIDE_PATH}`), `read ${path} instead of ${OVERRIDE_PATH}; build the path from cwd and OVERRIDE_PATH`)
-  return override as Override
+  const override: Override = await $.fs
+    .read(`${cwd}/${OVERRIDE_PATH}`)
+    .then(text => JSON.parse(text) as Override)
+    .catch(() => ({}))
+  assert(override !== null && typeof override === 'object', `${cwd}/${OVERRIDE_PATH} holds ${JSON.stringify(override)}, not an object; make it a JSON object`)
+  return override
 }
 
 /** Whether `marker`, a path, is in `dir`, whose own entries are `names`. */
@@ -217,7 +212,6 @@ export async function isOnPath($: EngineInterface, name: string): Promise<boolea
 export async function findAll($: EngineInterface, cwd: string): Promise<Watcher[]> {
   const override = await readOverride($, cwd)
   if (override.enabled === false) return []
-  checkEnabled(override)
   const checkers: Watcher[] = []
   for (const checker of CHECKERS) {
     const configured = configure(checker, checker.name, override)
@@ -229,18 +223,11 @@ export async function findAll($: EngineInterface, cwd: string): Promise<Watcher[
   return [...watchers, ...checkers]
 }
 
-/**
- * The watchers of the git repository holding `cwd`, each with the real path it runs in; none outside a repository,
- * and none, with the problem told to the user, while its `.overwatch.json` cannot be used.
- */
+/** The watchers of the git repository holding `cwd`, each with the real path it runs in; none outside a repository. */
 export async function findIn($: EngineInterface, cwd: string): Promise<{ watcher: Watcher; dir: string }[]> {
   const root = await repositoryOf($, cwd)
   if (root === undefined) return []
-  const watchers = await findAll($, root).catch((error: unknown) => {
-    if (!(error instanceof ConfigurationError)) throw error
-    $.ui.toast(`overwatch: ${error.message}`)
-    return []
-  })
+  const watchers = await findAll($, root)
   const placed = await Promise.all(
     watchers.map(async watcher => ({ watcher, dir: await realPath($, watcher.dir === undefined ? root : `${root}/${watcher.dir}`) })),
   )

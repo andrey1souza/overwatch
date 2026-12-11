@@ -32,7 +32,7 @@ It starts the clock of a watch command at its start, and again when a process be
 A change during a run does not restart the clock.
 An entry turned off gives way to the next of its language, so turning off `vitest` runs `jest` or `bun` when the project has one.
 The top-level fields above apply after these.
-Codex, OpenCode, Pi, and Claude Code refuse a setting of the wrong type, or a field it does not take, and name it.
+Codex, OpenCode, and Pi refuse a setting of the wrong type, or a field it does not take, and name it.
 
 ```json
 {
