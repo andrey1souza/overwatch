@@ -19,6 +19,7 @@ import daemon
 import client
 import engine
 from daemons import eventually, stop_daemons
+from watching import Watching
 
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so daemon imports by name"
 
@@ -271,6 +272,28 @@ class DaemonTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30, check=True)
         assert result.stdout.endswith("\n"), f"daemon.py connect printed {result.stdout!r}, not a line"
         return result.stdout
+
+    def test_stopping_a_watcher_mid_output_leaves_its_reading_to_its_own_thread(self) -> None:
+        flood = {"name": "flood", "argv": [sys.executable, "-c", "while True: print('x' * 1000, flush=True)"],
+                 "summary": "^RESULT:.*$", "failed": "FAIL"}
+        for _ in range(20):
+            watching = Watching(flood, self.project)
+            watching.start()
+            eventually(lambda: watching.activity()[0], lambda chunks: chunks > 0)
+            watching.stop()
+            self.assertFalse(watching.is_running())
+
+    def test_a_watcher_stopped_during_its_full_suite_never_starts_its_watch_command(self) -> None:
+        suite = {"name": "suite", "baseline": [sys.executable, "-c", "import time; print('running', flush=True); time.sleep(30)"],
+                 "argv": [sys.executable, "-c", f"open({str(self.result)!r}, 'w').write('started')"],
+                 "summary": "^RESULT:.*$", "failed": "FAIL"}
+        watching = Watching(suite, self.project)
+        watching.start()
+        eventually(lambda: watching.activity()[0], lambda chunks: chunks > 0)
+        watching.stop()
+        assert watching.thread is not None, "the watcher was started with no thread"
+        watching.thread.join(10)
+        self.assertFalse(self.result.exists(), "the watch command ran after the watcher was stopped")
 
     def event(self, name: str, cwd: Path | None = None) -> dict[str, object]:
         """A hook event of this name from session s1 in cwd, the project unless given, as a host sends it."""

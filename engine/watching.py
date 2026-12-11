@@ -6,6 +6,7 @@ Copyright (c) 2026 benomahony. SPDX-License-Identifier: MIT
 from __future__ import annotations
 
 import os
+import signal
 from pathlib import Path
 import subprocess
 import threading
@@ -13,7 +14,7 @@ import threading
 from discovery import Watcher, subproject
 from reading import command_line, last_build, read_report
 from records import Report
-from running import terminate, unmatched
+from running import TERMINATE_GRACE, signal_session, unmatched
 
 READ_CHUNK = 65_536
 
@@ -35,6 +36,8 @@ class Watching:
         # Why the watcher's command exited with no report, said as the direct run says it; None while it runs or reported.
         self.unreported: str | None = None
         self.thread: threading.Thread | None = None
+        # Set by stop, so the watcher's thread starts no command once it is asked to stop.
+        self.stopping = False
         self.lock = threading.Lock()
         assert self.cwd.is_dir(), f"{watcher['name']} runs in {self.cwd}, which is not a directory"
         assert watcher.get("argv") or watcher.get("baseline"), f"{watcher['name']} has no command; find_watchers gives each one"
@@ -48,7 +51,7 @@ class Watching:
             self.follow(list(baseline))
         if argv and self.cannot_start() is None:
             self.follow(list(argv))
-        assert self.cannot_start() is not None or self.process is not None and self.process.poll() is not None, f"{self.watcher['name']} still runs after run returned"
+        assert self.stopping or self.cannot_start() is not None or self.process is not None and self.process.poll() is not None, f"{self.watcher['name']} still runs after run returned"
 
     def start(self) -> None:
         """Runs the watcher's commands on a thread of its own: its full suite and watch command the first time, and
@@ -62,6 +65,7 @@ class Watching:
             self.report = None
             self.failure = None
             self.unreported = None
+            self.stopping = False
         self.thread = threading.Thread(target=self.run if first else lambda: self.follow(list(argv)), daemon=True)
         self.thread.start()
 
@@ -96,16 +100,18 @@ class Watching:
         ends having printed none. A build it printed is not replaced by the exit of a run that already reported."""
         assert argv and all(isinstance(part, str) for part in argv), f"{self.watcher['name']} was asked to run {argv!r}; pass its command"
         env = {**os.environ, **self.watcher["env"]} if "env" in self.watcher else None
-        try:
-            process = subprocess.Popen(argv, cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                       stderr=subprocess.STDOUT, env=env, start_new_session=True)
-        except OSError as error:
-            with self.lock:
-                self.failure = f"could not start {command_line(argv)}: {error}"
-            return
-        assert process.stdout is not None, f"{argv[0]} started without an output pipe; open it with stdout=PIPE"
+        # Started under the lock, so stop either finds the process to end or keeps it from starting at all.
         with self.lock:
+            if self.stopping:
+                return
+            try:
+                process = subprocess.Popen(argv, cwd=self.cwd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                                           stderr=subprocess.STDOUT, env=env, start_new_session=True)
+            except OSError as error:
+                self.failure = f"could not start {command_line(argv)}: {error}"
+                return
             self.process = process
+        assert process.stdout is not None, f"{argv[0]} started without an output pipe; open it with stdout=PIPE"
         output = ""
         reported = False
         while chunk := os.read(process.stdout.fileno(), READ_CHUNK):
@@ -167,10 +173,17 @@ class Watching:
         return chunks, processes
 
     def stop(self) -> None:
-        """Ends the command running now, and every process it started, which share its session."""
+        """Ends the command running now, and every process it started, which share its session, then waits for the
+        watcher's thread, which alone reads the command's output, to see it end; killing them all when they outlive
+        the grace a check is given to stop."""
         with self.lock:
+            self.stopping = True
             process = self.process
         assert process is None or process.pid > 0, f"{self.watcher['name']} holds a process with no id"
-        if process is not None and process.poll() is None:
-            terminate(process)
-        assert process is None or process.returncode is not None, f"{self.watcher['name']} still runs after stop"
+        if process is not None and process.poll() is None and self.thread is not None:
+            signal_session(process, signal.SIGTERM)
+            self.thread.join(TERMINATE_GRACE)
+            if self.thread.is_alive():
+                signal_session(process, signal.SIGKILL)
+                self.thread.join()
+        assert process is None or process.poll() is not None, f"{self.watcher['name']} still runs after stop"
