@@ -205,6 +205,13 @@ class CodexHookTests(CodexHook):
         output, _ = self.call("SessionStart", source="startup")
         self.assertEqual(output, {})
 
+    def test_override_with_group_write_permission_is_read(self) -> None:
+        override = {"enabled": False}
+        path = self.cwd / ".overwatch.json"
+        write(path, json.dumps(override))
+        path.chmod(0o664)
+        self.assertEqual(discovery.read_override(self.cwd), override)
+
     def test_invalid_override_warns_without_blocking_codex(self) -> None:
         write(self.cwd / ".overwatch.json", "not json")
         output, _ = self.call("Stop", stop_hook_active=False)

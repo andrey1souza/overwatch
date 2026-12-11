@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Any, Required, TypedDict
 
-from client import ConfigurationError, is_private
+from client import ConfigurationError
 from unix import on_path
 
 
@@ -98,8 +98,7 @@ SEARCH_SKIP: frozenset[str] = frozenset(TABLE["search"]["skip"])
 
 
 def read_override(cwd: Path) -> dict[str, Any]:
-    """The project's .overwatch.json, which may name commands to run, so it is read only when the user running the
-    hook owns it; none when there is none."""
+    """The project's .overwatch.json, which may name commands to run; none when there is none."""
     path = cwd / OVERRIDE_PATH
     try:
         value = json.loads(path.read_text())
@@ -107,8 +106,6 @@ def read_override(cwd: Path) -> dict[str, Any]:
         return {}
     except (OSError, json.JSONDecodeError) as error:
         raise ConfigurationError(f"could not read {path}: {error}; fix the JSON in it") from error
-    if not is_private(path):
-        raise ConfigurationError(f"{path} is owned or writable by another user, so its commands are not run; make it yours alone with chmod go-w or remove it")
     if not isinstance(value, dict):
         raise ConfigurationError(f"{path} must contain a JSON object")
     assert path.name == OVERRIDE_PATH, f"read {path} instead of {OVERRIDE_PATH}; build the path from cwd and OVERRIDE_PATH"

@@ -124,6 +124,7 @@ Claude Code, Codex, OpenCode, Pi, and Neovim all read it through the project's d
 `"enabled": false` turns overwatch off for that project, zanity included; `"baseline": []` skips the full run first.
 The other fields apply to one test watcher alone: in a polyglot project or a monorepo, the first language in the table above that the project has, at its root or in a sub-project.
 The override is read only at the project's root.
+Overwatch runs the project's own test commands, so open only projects you trust.
 
 `watchers` configures any entry of `watchers.json` by its name, test watchers and checkers alike, in a polyglot project or a monorepo too, where a sub-project's watcher takes its entry's settings.
 Each takes `enabled`, `argv`, `baseline`, `summary`, `failed`, `env`, variables set for its commands over overwatch's own and merged over the entry's, `timeout`, the seconds a check may run before it reports `timeout`, 540 unless set, and `settle`, the seconds a watch command must stay inactive before Codex, OpenCode, and Pi take its latest report as covering the files, 1 unless set, for a tool that waits longer than that before it rebuilds; the top level takes `timeout` and `settle` too, for the project's own watcher.

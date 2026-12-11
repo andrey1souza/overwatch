@@ -67,9 +67,8 @@ def _run_command(
 ) -> tuple[str, int | None]:
     """Runs argv in cwd for at most the watcher's timeout, returning what it printed and its exit code; None when
     stopped after its report, and TimedOut once the timeout passes first. Private:
-    only _run_check calls it, with a watcher's command from watchers.json or the project's own .overwatch.json, which
-    read_override accepts only from the user who runs the hook. It runs as an argument list, never through a shell,
-    with no input."""
+    only _run_check calls it, with a watcher's command from watchers.json or the project's own .overwatch.json. It
+    runs as an argument list, never through a shell, with no input."""
     if stop_after_report and "summary" not in watcher:
         raise ConfigurationError(f"{watcher['name']} runs a watch command but has no summary; give it one in .overwatch.json or watchers.json")
     if not argv:
