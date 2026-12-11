@@ -36,6 +36,10 @@ for (const trace of [...MODEL_TRACES, ...MODEL_WALKS]) {
           await host.timer('quiet')
           await host.work()
         }
+        if (event === 'Absorb') {
+          await host.timer('quiet')
+          expect({ event, step: index + 1, hasDeadline: host.hasDeadline() }).toEqual({ event, step: index + 1, hasDeadline: false })
+        }
         if (event === 'Tick') host.tick()
         if (event === 'Timeout') await host.timeout()
         if (event === 'Partial' || event === 'PartialSummary' || event === 'Build' || event.startsWith(BUILD_AT)) {

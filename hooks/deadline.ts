@@ -57,31 +57,24 @@ export async function feed(child: AsyncIterable<{ stream: string; text: string }
   assert(!isFirst || stream.output() === '', `the command wrote nothing but the stream holds ${stream.output().length} characters; hand it only the command's own`)
 }
 
-type Work = { changed: (isMoved?: boolean) => void; track: (pid: number) => void; clear: () => void; stop: () => void }
+type Work = { changed: (isMoved?: boolean) => void; track: (pid: number) => void; stop: () => void }
 
 /**
- * Restarts the deadline once the watch command's work shows a run began: the first work with no deadline running, or
- * the first after a change has gone quiet. A change nobody told the plugin of shows as work alone.
+ * Starts the deadline once the watch command's work shows a run began: the first work with no deadline running. A
+ * change during a run leaves the deadline running. A change nobody told the plugin of shows as work alone.
  */
 function workOf($: EngineInterface, { live }: Run, wait: () => void): Work {
   assert(typeof wait === 'function' && live.deadline === undefined, `${live.key} watches for work with ${typeof wait} to start its deadline and ${typeof live.deadline} already running; give a function and no deadline`)
-  let isDue = false
-  let quiet: Timer | undefined
   let stopSampling: (() => void) | undefined
   const started = () => {
     assert(live.changed !== undefined, `${live.key} saw its watch command work after its stream stopped; stop the sampling with the stream`)
-    if (live.deadline === undefined || isDue) {
-      isDue = false
-      wait()
-    }
+    if (live.deadline === undefined) wait()
     assert(live.deadline !== undefined, `${live.key} saw its watch command work and waits for no report; start a deadline`)
   }
   const changed = (isMoved?: boolean) => {
+    const running = live.deadline
     assert(isMoved === undefined || typeof isMoved === 'boolean', `${live.key} heard of a change with moved ${typeof isMoved}; give true for a moved head or nothing`)
-    if (isMoved === true && live.deadline !== undefined) wait()
-    quiet?.cancel()
-    quiet = $.clock.after(QUIET_MS, () => { isDue = true })
-    assert(quiet !== undefined, `the clock gave ${typeof quiet} for ${live.key}'s quiet after a change; $.clock.after must return a timer`)
+    assert(live.deadline === running, `${live.key}'s deadline changed when a change came; leave a running deadline alone`)
   }
   const track = (pid: number) => {
     assert(Number.isInteger(pid) && pid > 0, `${live.key} was told to track pid ${pid}; give the positive whole number the wrapper printed`)
@@ -89,20 +82,14 @@ function workOf($: EngineInterface, { live }: Run, wait: () => void): Work {
     stopSampling = watchWork($, pid, started)
     assert(stopSampling !== undefined, `${live.key} tracks pid ${pid} with no way to stop; keep what watchWork gave`)
   }
-  const clear = () => {
-    assert(typeof isDue === 'boolean', `${live.key}'s wait for work is ${typeof isDue}; keep it true or false`)
-    isDue = false
-    assert(!isDue, `${live.key} still waits for work after its report; clear what a change armed`)
-  }
   const stop = () => {
     assert(stopSampling === undefined || typeof stopSampling === 'function', `${live.key} stops sampling with ${typeof stopSampling}; keep the stopper watchWork gave`)
     stopSampling?.()
-    quiet?.cancel()
-    clear()
-    assert(!isDue, `${live.key} still waits for work after its sampling stopped; clear it`)
+    stopSampling = undefined
+    assert(stopSampling === undefined, `${live.key} still samples work after its stream stopped; drop the stopper`)
   }
-  assert([changed, track, clear, stop].every(each => typeof each === 'function'), `${live.key}'s watch for work lacks a handler; give changed, track, clear and stop`)
-  return { changed, track, clear, stop }
+  assert([changed, track, stop].every(each => typeof each === 'function'), `${live.key}'s watch for work lacks a handler; give changed, track and stop`)
+  return { changed, track, stop }
 }
 
 export function streamOf($: EngineInterface, run: Run): Stream {
@@ -144,7 +131,6 @@ export function streamOf($: EngineInterface, run: Run): Stream {
     if (readReport(watcher, lines) !== undefined) {
       stopDeadline(live)
       timedOut = undefined
-      work.clear()
     }
     readSoon()
     assert(flush !== undefined, `${live.key} took ${text.length} characters but scheduled no read of them; read after each chunk`)

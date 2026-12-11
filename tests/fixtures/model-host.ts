@@ -207,10 +207,9 @@ export function modelHost(options: ModelOptions = {}) {
     async emit(text: string, checker: 'zig' | 'zanity' = 'zig') {
       await fake.under('read', () => streams[checker].write(text))
     },
-    async timer(selected: Timer['kind']) {
-      await runTimer(fake.timers, selected)
-    },
+    timer: (selected: Timer['kind']) => runTimer(fake.timers, selected),
     work,
+    hasDeadline: () => fake.timers.some(each => each.kind === 'deadline' && !each.cancelled),
     tick: fake.tick,
     async timeout() {
       await fake.under('read', () => runDeadline(fake.timers, fake.now()))
