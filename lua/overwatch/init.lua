@@ -113,14 +113,6 @@ local function timeout_report(run, argv)
   return report
 end
 
---- Waits for the editor to go quiet after a change, then marks the run due to start its clock at the next work.
-local function arm_due(run)
-  assert(run.quiet ~= nil, ('%s has no quiet timer; start gives each run one'):format(run.watcher.name))
-  run.quiet:stop()
-  run.quiet:start(QUIET_MS, 0, vim.schedule_wrap(function() run.is_due = true end))
-  assert(not run.is_due or run.quiet ~= nil, ('%s is due with no quiet timer'):format(run.watcher.name))
-end
-
 --- Starts the run's clock over: when its timeout passes with no report, on_timeout runs.
 local function start_clock(run, on_timeout)
   assert(type(on_timeout) == 'function', ('%s was given no timeout callback'):format(run.watcher.name))
@@ -140,16 +132,15 @@ end
 local function stop_clock(run)
   assert(run.clock ~= nil, ('%s has no clock to stop'):format(run.watcher.name))
   run.clock:stop()
-  run.is_timing, run.is_due = false, false
-  assert(not run.is_timing and not run.is_due, ('%s is still timing after its clock stopped'):format(run.watcher.name))
+  run.is_timing = false
+  assert(not run.is_timing, ('%s is still timing after its clock stopped'):format(run.watcher.name))
 end
 
 --- Starts the clock when the watch command's work shows a run began: the first work with no clock running, or the
 --- first after a change has gone quiet. A change nobody told the plugin of shows as work alone.
 local function work_seen(run)
   assert(run.time_out ~= nil, ('%s saw work with no watch command running'):format(run.watcher.name))
-  if not run.is_timing or run.is_due then
-    run.is_due = false
+  if not run.is_timing then
     start_clock(run, run.time_out)
   end
   assert(run.is_timing, ('%s saw work and is not timing'):format(run.watcher.name))
@@ -399,7 +390,7 @@ function M.start(cwd)
   local found = M.find_watchers(state.cwd)
   for index, watcher in ipairs(found) do
     state.runs[index] = { index = index, watcher = watcher, status = '', was_failing = false, quick_exits = 0, begin_again = begin }
-    for _, timer in ipairs({ 'clock', 'quiet', 'sampler' }) do state.runs[index][timer] = vim.uv.new_timer() end
+    for _, timer in ipairs({ 'clock', 'sampler' }) do state.runs[index][timer] = vim.uv.new_timer() end
   end
   assert(#state.runs == #found, ('%d runs for the %d watchers of %s'):format(#state.runs, #found, state.cwd))
   for _, run in ipairs(state.runs) do
@@ -415,7 +406,7 @@ function M.stop()
   for _, run in ipairs(runs) do
     local process = run.process
     if process then process:kill(15) end
-    for _, timer in ipairs({ run.clock, run.quiet, run.sampler }) do
+    for _, timer in ipairs({ run.clock, run.sampler }) do
       timer:stop()
       timer:close()
     end
@@ -432,8 +423,6 @@ function M.changed()
     if run.rerun then
       run.rerun(QUIET_MS)
       reruns = reruns + 1
-    elseif run.time_out then
-      arm_due(run)
     end
   end
   assert(reruns <= #state.runs, ('%d reruns for %d runs'):format(reruns, #state.runs))

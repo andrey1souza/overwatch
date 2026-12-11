@@ -62,7 +62,7 @@ local function pass_time(event)
   if event == 'Tick' then fake.now = fake.now + TICK_SECONDS * MS_PER_SECOND end
   if event ~= 'Timeout' then return end
   local clock = fake.timers[1]
-  fake.now = clock.due or fake.now
+  assert(clock.due == fake.now, ('the model times out at %d ms but the deadline is due at %s'):format(fake.now, tostring(clock.due)))
   fire(clock, 'the model times out a check the plugin has no clock running for')
 end
 
@@ -72,6 +72,15 @@ local function work()
   fake.cpu_seconds = fake.cpu_seconds + 1
   fake.sample()
   assert(fake.cpu_seconds > 0, ('the compiler used %s seconds of CPU'):format(fake.cpu_seconds))
+end
+
+--- A quiet period ends in a check the compiler starts, or in none: Absorb starts no work and so no clock.
+local function end_quiet(event)
+  if event == 'Quiet' then work() end
+  if event ~= 'Absorb' then return end
+  local clock = fake.timers[1]
+  assert(clock ~= nil, 'the plugin has no clock to start')
+  assert(clock.callback == nil, ('the model starts no check, but the plugin started a clock due at %s'):format(tostring(clock.due)))
 end
 
 local function replay_model(trace)
@@ -88,11 +97,7 @@ local function replay_model(trace)
       -- Another process's save is a new version too; the editor sees it like any other.
       if event == 'Edit' or event == 'Move' or event == 'Outside' then version = version + 1 end
       if event == 'Edit' then overwatch.changed() end
-      if event == 'Quiet' then
-        local quiet = fake.timers[2]
-        if quiet.callback then fire(quiet, 'the quiet timer was pending') end
-        work()
-      end
+      end_quiet(event)
       partial = print_build(trace, event, version, partial)
       if event == 'Read' or event == 'Poll' then
         fire(fake.timers[#fake.timers], 'model read has no output callback')
