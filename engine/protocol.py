@@ -8,7 +8,14 @@ from __future__ import annotations
 import json
 import socketserver
 from collections.abc import Callable
+from dataclasses import asdict
 from pathlib import Path
+
+from messages import status_part
+from records import Report
+
+# How long a changed request waits for a watcher to publish before it answers that none has, so its client asks again.
+FOLLOW_SECONDS = 30.0
 
 # What answers a request: the daemon's answer, from a JSON object to the JSON object it replies with.
 Answer = Callable[[dict[str, object]], dict[str, object]]
@@ -65,3 +72,23 @@ class Answers(socketserver.StreamRequestHandler):
         body = self.rfile.read(length) if length else b""
         assert len(body) <= length, f"read {len(body)} bytes of a {length}-byte body"
         return body
+
+
+def reports_reply(reports: list[Report], watchers: int) -> dict[str, object]:
+    """The reply giving reports, from watchers checks, to a client: each report, and each one's status line."""
+    assert watchers >= 0, f"a reply counts {watchers} watchers"
+    reply: dict[str, object] = {"reports": [asdict(report) for report in reports],
+                                "statuses": [f"overwatch {status_part(report)}" for report in reports], "watchers": watchers}
+    assert len(reply["statuses"]) == len(reports), f"{len(reports)} reports were given {len(reply['statuses'])} status lines"
+    return reply
+
+
+def waiting_problem(since: object, wait: object) -> str | None:
+    """Why a client cannot wait for reports after generation since for wait seconds, as it asked; None when it can."""
+    if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+        return f"a follower asked since {since!r}; give the generation the last reply gave, or 0"
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 < wait <= FOLLOW_SECONDS:
+        return f"a follower asked to wait {wait!r}s; give a positive number of seconds up to {FOLLOW_SECONDS:g}"
+    assert since >= 0, f"since {since} passed the check for a generation"
+    assert wait <= FOLLOW_SECONDS, f"wait {wait} passed the check for at most {FOLLOW_SECONDS}s"
+    return None

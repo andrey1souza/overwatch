@@ -150,6 +150,34 @@ class DaemonTests(unittest.TestCase):
         self.assertGreater(later, generation)
         self.assertEqual([report.summary for report in reports or []], ["RESULT: PASS"])
 
+    def test_changed_gives_each_report_its_status_line(self) -> None:
+        self.serving(idle=10)
+        reply = daemon.ask(self.project, self.data, {"op": "changed", "since": 0, "wait": daemon.FOLLOW_SECONDS})
+        self.assertEqual(reply.get("statuses"), ["overwatch fixture ✗ RESULT: FAIL"])
+
+    def test_check_runs_a_full_suite_with_no_watch_command_each_time_it_is_asked(self) -> None:
+        self.transient(f"""
+            from pathlib import Path
+            print(Path({str(self.result)!r}).read_text())
+            """)
+        self.will_report("RESULT: FAIL")
+        self.serving(idle=10)
+        first = daemon.ask(self.project, self.data, {"op": "check"})
+        self.will_report("RESULT: PASS")
+        second = daemon.ask(self.project, self.data, {"op": "check"})
+        self.assertEqual([report["summary"] for report in first["reports"]], ["RESULT: FAIL"])
+        self.assertEqual(second["statuses"], ["overwatch fixture ✓ RESULT: PASS"])
+
+    def test_check_gives_a_watch_commands_settled_build(self) -> None:
+        self.serving(idle=10)
+        reply = daemon.ask(self.project, self.data, {"op": "check"})
+        self.assertEqual([report["summary"] for report in reply["reports"]], ["RESULT: FAIL"])
+
+    def test_check_says_why_the_watchers_cannot_be_read(self) -> None:
+        self.serving(idle=10)
+        self.unreadable_override()
+        self.assertIn(".overwatch.json", daemon.ask(self.project, self.data, {"op": "check"}).get("error", ""))
+
     def test_changed_refuses_a_generation_or_wait_it_cannot_use(self) -> None:
         self.serving(idle=10)
         for request in ({"op": "changed", "since": -1}, {"op": "changed", "since": True},

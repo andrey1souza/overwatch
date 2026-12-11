@@ -33,7 +33,7 @@ from triage import InventoryError, parse_check, parse_inventory
 from records import TIMED_OUT, Checking, Event, Read, First, Report, Session, Settled, State, Step, digest_of
 from sessions import in_data, load_state, locked, save_state, state_path, touched_path, write_log
 from running import run_persistent_checks
-from messages import SUMMARY_DECORATION, context_output, environment_message, failing_suffix, failure_message, failure_status, gate_reason, is_regression, known_failures, recovery_message, report_key
+from messages import context_output, environment_message, failure_message, failure_status, gate_reason, is_regression, known_failures, recovery_message, report_key, status_part
 from workspace import commit_of, fingerprint, is_committed, repository_of
 from discovery import ConfigurationError, find_watchers, key_of, read_override
 
@@ -359,8 +359,7 @@ def report_output(event: Event, read: Read, session: Session) -> dict[str, Any]:
 def integration_report(current: State) -> dict[str, Any]:
     """Internal plugin transport metadata; native hook responses retain their existing schema and deduplication."""
     reports = current.reports
-    status = ' · '.join(f"{report.name} {'✗' if report.failed else '✓'} {SUMMARY_DECORATION.sub('', report.summary)}{failing_suffix(report.failures)}"
-                        for report in reports)
+    status = ' · '.join(status_part(report) for report in reports)
     result = {'status': f'Overwatch: {status}' if status else None,
               'guarded': bool(gate_reports(current)), 'signature': current.told}
     assert result['guarded'] == bool(gate_reports(current)), f'Plugin report {result} lost its guarded state'

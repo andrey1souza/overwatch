@@ -152,6 +152,14 @@ def failing_suffix(failures: tuple[str, ...]) -> str:
     return suffix
 
 
+def status_part(report: Report) -> str:
+    """One check's part of a status line: its name, a tick or a cross, its summary bare, and its first failure."""
+    part = f"{report.name} {'✗' if report.failed else '✓'} {SUMMARY_DECORATION.sub('', report.summary)}{failing_suffix(report.failures)}"
+    assert part.startswith(f"{report.name} "), f"status part {part!r} does not start with {report.name}"
+    assert part[len(report.name) + 1] == ('✗' if report.failed else '✓'), f"status part {part!r} marks {report.name} as failed {not report.failed}"
+    return part
+
+
 def failure_status(reports: list[Report]) -> str:
     """The status line for failing checks, one part each."""
     assert reports, "failure_status was given no reports; pass the checks that newly fail"

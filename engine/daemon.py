@@ -35,11 +35,11 @@ from pathlib import Path
 
 from discovery import ConfigurationError, find_watchers, key_of, seconds_of
 from client import ask, data_root, socket_path
-from protocol import Server
+from protocol import FOLLOW_SECONDS, Server, reports_reply, waiting_problem
 from engine import Event, answer_event, event_from, followed_output, guarded
 from reading import command_line
 from records import Report, report_from
-from running import COMMAND_TIMEOUT, TimedOut, timed_out_report
+from running import COMMAND_TIMEOUT, TimedOut, run_persistent_checks, timed_out_report
 from unix import try_exclusive
 from watching import Watching
 from workspace import repository_of
@@ -48,8 +48,6 @@ from workspace import repository_of
 IDLE_SECONDS = 300.0
 # How often the daemon looks at how long it has been idle, and how often a changed request looks for a new report.
 TICK_SECONDS = 0.2
-# How long a changed request waits for a watcher to publish before it answers that none has, so its client asks again.
-FOLLOW_SECONDS = 30.0
 # How long a watcher must stay inactive before its latest report is taken as covering the files a client asked about,
 # unless its settle setting says otherwise: longer than a watch command's own wait between a change and its rebuild,
 # which is half a second or less for each one in watchers.json.
@@ -82,14 +80,17 @@ class Daemon:
         """The reply to one client request: {"op": "latest"} gives every watcher's latest report,
         {"op": "settled"} gives them once they cover the files as they were when it was asked,
         {"op": "changed", "since": N} gives them once settled after the watchers have published more than N reports,
-        and {"op": "event", "event": E} gives the hook output for E, a host's hook event in the project."""
+        {"op": "check"} gives every check's report as of now, running each full suite with no watch command again,
+        and {"op": "event", "event": E} gives the hook output for E, a host's hook event in the project. A reply with
+        reports gives each one's status line in statuses."""
         assert isinstance(request, dict), f"request {request!r} is not a JSON object"
         with self.answering():
             op = request.get("op")
             reply = (self.settled() if op == "settled" else self.changed(request.get("since"), request.get("wait", FOLLOW_SECONDS)) if op == "changed" else
-                     self.reports_reply(self.watchings, set()) if op == "latest" else self.event(request.get("event")) if op == "event" else
+                     self.latest_reply(self.watchings, set()) if op == "latest" else self.event(request.get("event")) if op == "event" else
                      self.follow(request.get("event"), request.get("since"), request.get("wait", FOLLOW_SECONDS)) if op == "follow" else
-                     {"error": f"unknown request {op!r}; ask for latest, settled, changed, event or follow"})
+                     self.check() if op == "check" else
+                     {"error": f"unknown request {op!r}; ask for latest, settled, changed, check, event or follow"})
         # A follow request that nothing answered within its wait says only so.
         expected = 0 if op == "follow" and reply.get("unchanged") else 1
         assert sum(key in reply for key in ("reports", "output", "error")) == expected, f"the reply {reply!r} to {op!r} gives not exactly one of reports, output and an error"
@@ -189,13 +190,13 @@ class Daemon:
         assert len(reports) <= len(self.watchings), f"{len(reports)} settled reports from {len(self.watchings)} watchers; give one each at most"
         return reports
 
-    def reports_reply(self, watchings: list[Watching], timed_out: set[int]) -> dict[str, object]:
+    def latest_reply(self, watchings: list[Watching], timed_out: set[int]) -> dict[str, object]:
         """Each of watchings' latest report, leaving out those with none yet, and a timeout report for each index
         in timed_out, as a reply to a client."""
-        reports = [asdict(report) for report in self.latest_reports(watchings, timed_out)]
-        assert all(isinstance(report, dict) for report in reports), f"reports {reports!r} did not become JSON objects"
+        assert timed_out <= set(range(len(watchings))), f"timed out indexes {sorted(timed_out)} are not among {len(watchings)} watchers"
+        reports = self.latest_reports(watchings, timed_out)
         assert len(reports) <= len(watchings), f"{len(reports)} reports from {len(watchings)} watchers; give one each at most"
-        return {"reports": reports, "watchers": len(watchings)}
+        return reports_reply(reports, len(watchings))
 
     def latest_reports(self, watchings: list[Watching], timed_out: set[int]) -> list[Report]:
         """Each of watchings' latest report, leaving out those with none yet, and a timeout report for each index
@@ -269,9 +270,22 @@ class Daemon:
             reports = self.settle(restart)
         except ConfigurationError as error:
             return {"error": str(error)}
-        reply = {"reports": [asdict(report) for report in reports], "watchers": len(self.watchings)}
+        reply = reports_reply(reports, len(self.watchings))
         assert len(reports) >= watchers, f"settled with {len(reports)} reports from {watchers} watchers"
         assert len(reports) <= reply["watchers"], f"settled with {len(reports)} reports from {reply['watchers']} watchers; give one each at most"
+        return reply
+
+    def check(self) -> dict[str, object]:
+        """Every check's report as of now, as a hook's checks give them: each watch command's settled build, and each
+        full suite with no watch command run again; an error saying why when there are none."""
+        assert self.project.is_dir(), f"the daemon's project {self.project} is no longer a directory"
+        try:
+            watchers = find_watchers(self.project)
+            reports = run_persistent_checks(self.project, watchers, self.root, self.settle)
+        except ConfigurationError as error:
+            return {"error": str(error)}
+        reply = reports_reply(reports, len(watchers))
+        assert len(reports) <= len(watchers), f"{len(reports)} reports from {len(watchers)} checks; give one each at most"
         return reply
 
     def settle(self, restart: bool = True) -> list[Report]:
@@ -327,17 +341,6 @@ class Daemon:
                 break
         assert len(settled) + len(timed_out) == len(watchings), f"stopped waiting with {len(watchings) - len(settled) - len(timed_out)} watchers neither settled nor timed out"
         return timed_out
-
-def waiting_problem(since: object, wait: object) -> str | None:
-    """Why a client cannot wait for reports after generation since for wait seconds, as it asked; None when it can."""
-    if isinstance(since, bool) or not isinstance(since, int) or since < 0:
-        return f"a follower asked since {since!r}; give the generation the last reply gave, or 0"
-    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 < wait <= FOLLOW_SECONDS:
-        return f"a follower asked to wait {wait!r}s; give a positive number of seconds up to {FOLLOW_SECONDS:g}"
-    assert since >= 0, f"since {since} passed the check for a generation"
-    assert wait <= FOLLOW_SECONDS, f"wait {wait} passed the check for at most {FOLLOW_SECONDS}s"
-    return None
-
 
 def serve(project: Path, root: Path, idle: float) -> None:
     """Runs project's watchers and answers clients until none has asked for idle seconds; returns at once when another
