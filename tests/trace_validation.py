@@ -198,7 +198,7 @@ Env == CASE Entry.kind = "Edit" -> Edit
          [] Entry.kind = "Complete" -> TurnCompletes
          [] OTHER -> FALSE
 Seen == report.known = Entry.known /\ report.failures = Entry.failures /\ Guard = Entry.guarded
-Internal == QuietElapses \/ Tick \/ RunEnds \/ (TimesOut /\ start \in Hangs[scenario]) \/ ReadResults \/ Flush
+Internal == QuietElapses \/ Absorb \/ Tick \/ RunEnds \/ (TimesOut /\ start \in Hangs[scenario]) \/ ReadResults \/ Flush
 ValNext == \/ i <= Len(Logs[scenario]) /\ Entry.kind # "Observe" /\ Env /\ i' = i + 1 /\ UNCHANGED scenario
            \/ i <= Len(Logs[scenario]) /\ Entry.kind = "Observe" /\ Seen /\ i' = i + 1 /\ UNCHANGED <<vars, scenario>>
            \/ Internal /\ UNCHANGED <<scenario, i>>
