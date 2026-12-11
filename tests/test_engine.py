@@ -9,6 +9,7 @@ import json
 import re
 from pathlib import Path
 import os
+import signal
 import unittest
 from unittest.mock import patch
 
@@ -342,17 +343,30 @@ class CodexHookTests(CodexHook):
         assert report is not None, f"zanity's summary was not found in {ZANITY_FAILING!r}; check its summary pattern"
         self.assertEqual(report.failures, ("calc.py dead-symbol ba4ccb9f687b", "calc.py swallowed-error cdde7f46bc45"))
 
+    def still_runs(self, pid: int) -> bool:
+        """Whether process pid still runs; one that does is stopped when the test ends, so it outlives no test."""
+        assert pid > 0, f"still_runs was asked about process {pid}; pass a real process id"
+        try:
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return False
+        self.addCleanup(os.kill, pid, signal.SIGKILL)
+        return True
+
     def test_a_check_past_its_timeout_reports_a_timeout_and_no_error(self) -> None:
         self.tool("cargo", "", 0)
-        write(self.bin / "cargo", "#!/bin/sh\ntouch fake-cargo-ran\nsleep 30\n", tool_script("", 0))
+        # The fake leaves a sleep of its own running in the background, as a suite's worker processes would.
+        write(self.bin / "cargo", "#!/bin/sh\ntouch fake-cargo-ran\nsleep 30 >/dev/null 2>&1 &\necho $! > sleep.pid\nwait\n", tool_script("", 0))
         write(self.cwd / "Cargo.toml", "[package]\n")
-        write(self.cwd / ".overwatch.json", json.dumps({"watchers": {"rust": {"timeout": 0.5}}}))
+        # Long enough for a new script to start, which macOS checks on its first run, and far short of its sleep.
+        write(self.cwd / ".overwatch.json", json.dumps({"watchers": {"rust": {"timeout": 2}}}))
         # Only the test's fakes are on PATH, so the check is the fake cargo that sleeps, not one on this machine.
         with patch.dict("os.environ", {"PATH": f"{self.bin}{os.pathsep}{os.defpath}"}):
             rust = next(watcher for watcher in engine.find_watchers(self.cwd) if watcher["name"] == "rust")
             [report] = running.run_checks(self.cwd, [rust])
+        self.assertFalse(self.still_runs(int(read(self.cwd / "sleep.pid"))), "the check's own background process outlived its timeout")
         self.assertTrue((self.cwd / "fake-cargo-ran").exists(), "the check ran a cargo other than the test's fake")
-        self.assertEqual((report.failed, report.failures, report.summary), (True, ("timeout",), "timed out after 0.5s"))
+        self.assertEqual((report.failed, report.failures, report.summary), (True, ("timeout",), "timed out after 2s"))
 
     def test_a_run_with_no_summary_that_exits_nonzero_fails(self) -> None:
         python = discovery.WATCHERS[1]

@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import signal
 import subprocess
 import threading
 
@@ -159,6 +158,5 @@ class Watching:
             process = self.process
         assert process is None or process.pid > 0, f"{self.watcher['name']} holds a process with no id"
         if process is not None and process.poll() is None:
-            os.killpg(process.pid, signal.SIGTERM)
             terminate(process)
         assert process is None or process.returncode is not None, f"{self.watcher['name']} still runs after stop"

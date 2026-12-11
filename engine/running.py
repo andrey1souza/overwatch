@@ -8,6 +8,7 @@ from __future__ import annotations
 import os
 from pathlib import Path
 import re
+import signal
 import subprocess
 import time
 from concurrent.futures import ThreadPoolExecutor
@@ -35,13 +36,26 @@ class TimedOut(Exception):
         assert str(self) == f"{command} did not report within {timeout:g}s", f"TimedOut reads {self}, not the command and timeout"
 
 
+def signal_session(process: subprocess.Popen[bytes], number: signal.Signals) -> None:
+    """Sends signal number to process and every process it started, which share the session it leads."""
+    assert process.pid > 0, f"signal_session was given a process with id {process.pid}"
+    assert number in (signal.SIGTERM, signal.SIGKILL), f"signal_session was asked to send {number}; send SIGTERM or SIGKILL"
+    try:
+        os.killpg(process.pid, number)
+    except ProcessLookupError:
+        # Every process of the session has exited already, so there is nothing left to stop.
+        return
+
+
 def terminate(process: subprocess.Popen[bytes]) -> bytes:
-    """Stops process, killing it when it ignores the request, and returns what it printed meanwhile."""
-    process.terminate()
+    """Stops process and every process it started, killing them when they ignore the request, and returns what they
+    printed meanwhile. process leads a session of its own, as start_new_session makes it, so none outlives it holding
+    its output open."""
+    signal_session(process, signal.SIGTERM)
     try:
         tail, _ = process.communicate(timeout=TERMINATE_GRACE)
     except subprocess.TimeoutExpired:
-        process.kill()
+        signal_session(process, signal.SIGKILL)
         tail, _ = process.communicate()
     assert process.returncode is not None, f"process {process.pid} still runs after terminate; kill it"
     assert process.stdout is None or process.stdout.closed, f"process {process.pid}'s output is still open; communicate must read it to the end"
@@ -70,6 +84,7 @@ def _run_command(
             stderr=subprocess.STDOUT,
             stdin=subprocess.DEVNULL,
             env={**os.environ, **watcher["env"]} if "env" in watcher else None,
+            start_new_session=True,
         )
     except OSError as error:
         raise ConfigurationError(f"could not start {command}: {error}") from error
