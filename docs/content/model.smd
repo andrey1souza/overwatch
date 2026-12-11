@@ -58,8 +58,11 @@ It also checks response and delivery liveness.
 
 Delivery liveness assumes check completion fairness, corresponding to the result layer's `RunsEnd` guarantee, and fair host servicing of report/context callbacks.
 Inspection does not require that assumption: the responder remains enabled even if a check is still held.
-A change can start no check. The model's `Absorb` ends its quiet period when a baseline exists and the latest result already equals the outcome at head.
-The Claude Code and Neovim plugins see a started check only as output or CPU time in the watch command's processes. A check that shows neither gets no deadline there. The model still times it out.
+A change can start no check.
+The model's `Absorb` ends its quiet period when a baseline exists and the latest result already equals the outcome at head.
+The Claude Code and Neovim plugins see a started check only as output or CPU time in the watch command's processes.
+A check that shows neither gets no deadline there.
+The model still times it out.
 The runtime contention tests hold a real command-hook session lock until after inspection returns.
 The model does not specify a universal wall-clock response deadline.
 
