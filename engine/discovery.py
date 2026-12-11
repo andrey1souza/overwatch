@@ -21,11 +21,52 @@ OVERRIDE_PATH = ".overwatch.json"
 
 # The table every runtime reads; patterns are JavaScript regexes that Python reads the same way.
 # Alternatives of one language are tried in order: the first whose marker, and tool if it needs one, are present runs.
-TABLE: dict[str, Any] = json.loads((Path(__file__).resolve().parent.parent / "watchers.json").read_text())
+# Each section of watchers.json, with the kind of value it holds.
+TABLE_SECTIONS = {"search": dict, "environment": list, "watchers": list, "checkers": list}
+
+
+def compile_patterns(watcher: dict[str, Any], source: str) -> None:
+    """Compiles each of the watcher's patterns as the readers do, or raises ConfigurationError naming source, the
+    file that gave the pattern that does not."""
+    assert source in ("watchers.json", OVERRIDE_PATH), f"compile_patterns was told the patterns come from {source}"
+    assert isinstance(watcher, dict), f"compile_patterns was given {watcher!r}, not a watcher"
+    try:
+        for field in ("summary", "result", "failure"):
+            if field in watcher:
+                re.compile(watcher[field], re.MULTILINE)
+        if "failed" in watcher:
+            re.compile(watcher["failed"])
+    except re.error as error:
+        raise ConfigurationError(f"invalid regular expression in {source}: {error}") from error
+
+
+def table_of(text: str, source: str) -> dict[str, Any]:
+    """The table text holds, or ConfigurationError naming what to fix in source: every section of TABLE_SECTIONS
+    with its kind of value, every watcher and checker with a non-empty string name and marker, and every pattern
+    one that compiles."""
+    try:
+        table = json.loads(text)
+    except json.JSONDecodeError as error:
+        raise ConfigurationError(f"{source} is not valid JSON at line {error.lineno}; fix it there") from error
+    if not isinstance(table, dict):
+        raise ConfigurationError(f"{source} must hold an object with {sorted(TABLE_SECTIONS)}; it holds a {type(table).__name__}")
+    for section, kind in TABLE_SECTIONS.items():
+        if not isinstance(table.get(section), kind):
+            raise ConfigurationError(f"{source} needs a {section!r} {kind.__name__}; add or fix it")
+    for entry in [*table["watchers"], *table["checkers"]]:
+        if not isinstance(entry, dict) or not all(isinstance(entry.get(field), str) and entry[field] for field in ("name", "marker")):
+            raise ConfigurationError(f"every watcher and checker in {source} needs a non-empty string name and marker; fix {entry}")
+        compile_patterns(entry, source)
+    assert all(isinstance(table[section], kind) for section, kind in TABLE_SECTIONS.items()), f"{source} passed with sections of the wrong kind"
+    assert all(entry["name"] for entry in [*table["watchers"], *table["checkers"]]), f"{source} passed with an unnamed entry"
+    return table
+
+
+TABLE: dict[str, Any] = table_of((Path(__file__).resolve().parent.parent / "watchers.json").read_text(), "watchers.json")
 
 
 class Watcher(TypedDict, total=False):
-    """A check overwatch can run: a watchers.json entry, whose fields scripts/table.py checks, after apply_override,
+    """A check overwatch can run: a watchers.json entry, whose fields table_of checks, after apply_override,
     which checks each field it takes from .overwatch.json. Patterns are regular expressions as strings, argv and
     baseline lists of strings, and dir a POSIX path relative to the repository."""
     name: Required[str]
@@ -115,14 +156,7 @@ def apply_override(watcher: Watcher, override: dict[str, Any]) -> Watcher:
             result[field] = value
         else:
             raise ConfigurationError(f"{OVERRIDE_PATH} field {field!r} must be a string")
-    try:
-        for field in ("summary", "result", "failure"):
-            if field in result:
-                re.compile(result[field], re.MULTILINE)
-        if "failed" in result:
-            re.compile(result["failed"])
-    except re.error as error:
-        raise ConfigurationError(f"invalid regular expression in {OVERRIDE_PATH}: {error}") from error
+    compile_patterns(result, OVERRIDE_PATH)
     assert result["language"] == language_of(watcher), f"override changed {watcher['name']}'s language to {result['language']}; overrides may not set it"
     assert set(result) >= set(watcher), f"override dropped {set(watcher) - set(result)} from {watcher['name']}; copy every field of the watcher"
     return result
@@ -172,7 +206,7 @@ def configure(watcher: Watcher, override: dict[str, Any]) -> Watcher | None:
 
 def language_of(watcher: Watcher) -> str:
     """The language a watcher checks: its language field, else its name. Watchers come from watchers.json, whose
-    entries scripts/table.py checks, or through apply_override, which checks each field it takes from .overwatch.json;
+    entries table_of checks, or through apply_override, which checks each field it takes from .overwatch.json;
     a language that is still not a non-empty string is reported as a configuration error."""
     language = watcher.get("language", watcher.get("name"))
     if not isinstance(language, str) or not language:

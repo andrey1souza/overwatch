@@ -99,7 +99,7 @@ A branch with no upstream, or a detached HEAD, passes with `no upstream to track
 Codex, OpenCode, and Pi fetch once after each change, like zanity.
 Set `OVERWATCH_GIT_INTERVAL` in its `env` to poll at another interval in seconds.
 
-Add a language by adding an entry to `watchers` in `watchers.json`, the one table every integration reads, then run `python3 scripts/table.py`, which copies it into `hooks/table.ts` for Claude Code (whose plugins cannot import JSON); the tests fail while the two differ.
+Add a language by adding an entry to `watchers` in `watchers.json`, the one table every integration reads.
 An entry names its marker file, its command, optionally a command that runs the whole suite once first, the line that closes one build's report, and the pattern on that line that means it failed.
 Optionally: `language`, to make it an alternative to the entries before it with the same one; `requires`, an executable that must be on `PATH`; `result`, the line to show when the build's result comes before the line that closes its report; and `failure`, a pattern matching each failing test, named by every group that matched, joined by a space.
 An entry with no watch command may leave out the summary and be read by its exit code.
@@ -346,7 +346,6 @@ The replays exercise production hooks, native callbacks, real shared-checker pro
 The spec documents the model bounds, composition assumptions, and each host's observable channels.
 
 ```sh
-python3 scripts/table.py      # after editing watchers.json
 python3 scripts/scenarios.py  # verify scenarios and regenerate the behavior guide
 python3 scripts/scenarios.py --check  # verify scenarios and reject stale behavior docs
 python3 docs/sync.py --write  # regenerate site pages from README and the verified behavior guide

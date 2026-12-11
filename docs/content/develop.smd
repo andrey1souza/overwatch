@@ -30,7 +30,6 @@ The replays exercise production hooks, native callbacks, real shared-checker pro
 The spec documents the model bounds, composition assumptions, and each host's observable channels.
 
 ```sh
-python3 scripts/table.py      # after editing watchers.json
 python3 scripts/scenarios.py  # verify scenarios and regenerate the behavior guide
 python3 scripts/scenarios.py --check  # verify scenarios and reject stale behavior docs
 python3 docs/sync.py --write  # regenerate site pages from README and the verified behavior guide

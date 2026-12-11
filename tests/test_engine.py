@@ -21,7 +21,6 @@ import engine
 import reading
 import records
 import running
-import table
 import triage
 
 
@@ -307,8 +306,19 @@ class CodexHookTests(CodexHook):
         self.assertIn("\n- zanity: 0 errors, 1 warning in 1/1 file.\n", engine.gate_reason([report]))
         self.assertNotIn("zanity: zanity:", engine.gate_reason([report]))
 
-    def test_the_typescript_table_is_generated_from_watchers_json(self) -> None:
-        self.assertEqual(read(table.TARGET), table.render(), "run python3 scripts/table.py")
+    def test_the_watchers_table_is_checked_as_it_is_read(self) -> None:
+        self.assertEqual(discovery.table_of(read(ROOT / "watchers.json"), "watchers.json"), discovery.TABLE)
+        table = {"search": {}, "environment": [], "watchers": [{"name": "zig", "marker": "build.zig"}], "checkers": []}
+        broken = {
+            "not JSON": "not valid JSON",
+            json.dumps([]): "must hold an object",
+            json.dumps({**table, "checkers": {}}): "needs a 'checkers' list",
+            json.dumps({**table, "watchers": [{"name": "", "marker": "build.zig"}]}): "non-empty string name and marker",
+            json.dumps({**table, "watchers": [{"name": "zig", "marker": "build.zig", "summary": "("}]}): "invalid regular expression in watchers.json",
+        }
+        for text, problem in broken.items():
+            with self.subTest(problem), self.assertRaisesRegex(client.ConfigurationError, problem):
+                discovery.table_of(text, "watchers.json")
 
     def test_python_without_uv_reruns_pytest_from_path(self) -> None:
         write(self.cwd / "pyproject.toml", "[project]\n")

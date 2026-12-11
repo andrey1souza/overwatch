@@ -75,7 +75,7 @@ def last_build(watcher: Watcher, output: str) -> tuple[str, str, str]:
 
 def read_report(watcher: Watcher, output: str, code: int | None = None) -> Report | None:
     """Reads one build's output; a run with no summary line is read by its exit code. The watcher's patterns are
-    strings that apply_override or scripts/table.py checked compile, and its name a non-empty string."""
+    strings that table_of or apply_override checked compile, and its name a non-empty string."""
     clean, _, text = last_build(watcher, output)
     failures = failures_in(watcher, clean)
     match = re.search(watcher["summary"], clean, re.MULTILINE) if "summary" in watcher else None
