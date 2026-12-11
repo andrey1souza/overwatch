@@ -95,6 +95,22 @@ it('a timeout that is not a positive number is refused with its field and value'
   end
 end)
 
+it(':OverwatchStart with a bad timeout shows the message and starts nothing', function()
+  overwatch.stop()
+  fake.reset()
+  local dir = project(vim.fn.tempname(), { baseline = { 'sh', '-c', 'true' }, summary = 'x', failed = 'y', timeout = '60' })
+  local previous = vim.fn.getcwd()
+  vim.cmd.cd(dir)
+  vim.cmd.runtime('plugin/overwatch.lua')
+  local ok, message = pcall(vim.cmd, 'OverwatchStart')
+  vim.cmd.cd(previous)
+  eq(ok, false)
+  eq(message:find('.overwatch.json field \'timeout\' is "60"; give the seconds a check may run as a positive number', 1, true) ~= nil, true)
+  eq(#fake.timers, 0)
+  eq(fake.starts, {})
+  eq(overwatch.status(), '')
+end)
+
 it('a positive number timeout applies to the project watcher and to a named entry', function()
   local at_top = project(vim.fn.tempname(), { baseline = { 'sh', '-c', 'true' }, summary = 'x', failed = 'y', timeout = 120 })
   eq(overwatch.find_watchers(at_top)[1].timeout, 120)
