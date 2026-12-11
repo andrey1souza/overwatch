@@ -8,8 +8,9 @@ local fake = require('fake_editor')
 local it = runner.it
 fake.install()
 
-local support = require('support')
-local eq, project, refusal_of = support.eq, support.project, support.refusal_of
+local function eq(actual, expected)
+  if not vim.deep_equal(actual, expected) then error(('expected %s, got %s'):format(vim.inspect(expected), vim.inspect(actual)), 2) end
+end
 
 local zig, python = overwatch.WATCHERS[1], overwatch.WATCHERS[2]
 
@@ -45,6 +46,13 @@ it('the zig summary line decides pass or fail', function()
   eq(overwatch.read_report(zig, 'Build Summary: 3/5 steps succeeded (1 failed)').is_failed, true)
 end)
 
+--- Makes dir, a path from vim.fn.tempname, a project with override as its .overwatch.json, and returns it.
+local function project(dir, override)
+  vim.fn.mkdir(dir, 'p')
+  if override then vim.fn.writefile({ vim.json.encode(override) }, dir .. '/.overwatch.json') end
+  return dir
+end
+
 it('.overwatch.json can turn a marked project off', function()
   local dir = project(vim.fn.tempname(), { enabled = false })
   vim.fn.writefile({}, dir .. '/build.zig')
@@ -70,6 +78,12 @@ it('watchers settings configure an entry by name, and one turned off gives way t
 end)
 
 local BAD_TIMEOUTS = { { '"60"', '60' }, { '0', 0 }, { '-1', -1 }, { 'true', true } }
+
+local function refusal_of(dir)
+  local ok, message = pcall(overwatch.find_watchers, dir)
+  eq(ok, false)
+  return message
+end
 
 it('a timeout that is not a positive number is refused with its field and value', function()
   for _, bad in ipairs(BAD_TIMEOUTS) do
