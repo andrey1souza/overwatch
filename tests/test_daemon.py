@@ -225,6 +225,50 @@ class DaemonTests(unittest.TestCase):
         reply = daemon.ask(self.project, self.data, {"op": "settled"})
         self.assertIn("gave no matching summary", reply.get("error", ""))
 
+    def test_stopping_a_watcher_mid_output_leaves_its_reading_to_its_own_thread(self) -> None:
+        flood = {"name": "flood", "argv": [sys.executable, "-c", "while True: print('x' * 1000, flush=True)"],
+                 "summary": "^RESULT:.*$", "failed": "FAIL"}
+        for _ in range(20):
+            watching = Watching(flood, self.project)
+            watching.start()
+            eventually(lambda: watching.activity()[0], lambda chunks: chunks > 0)
+            watching.stop()
+            self.assertFalse(watching.is_running())
+
+    def test_a_watcher_stopped_during_its_full_suite_never_starts_its_watch_command(self) -> None:
+        suite = {"name": "suite", "baseline": [sys.executable, "-c", "import time; print('running', flush=True); time.sleep(30)"],
+                 "argv": [sys.executable, "-c", f"open({str(self.result)!r}, 'w').write('started')"],
+                 "summary": "^RESULT:.*$", "failed": "FAIL"}
+        watching = Watching(suite, self.project)
+        watching.start()
+        eventually(lambda: watching.activity()[0], lambda chunks: chunks > 0)
+        watching.stop()
+        assert watching.thread is not None, "the watcher was started with no thread"
+        watching.thread.join(10)
+        self.assertFalse(self.result.exists(), "the watch command ran after the watcher was stopped")
+
+    def follow(self, since: int, wait: float, cwd: Path | None = None) -> dict[str, object]:
+        """The daemon's reply to a follow request for session s1, in cwd, the project unless given, after generation
+        since, waiting at most wait seconds."""
+        event = {**self.event("Follow", cwd), "integration": "claude"}
+        reply = daemon.ask(self.project, self.data, {"op": "follow", "event": event, "since": since, "wait": wait})
+        assert isinstance(reply, dict), f"the daemon replied {reply!r} to follow, not an object"
+        return reply
+
+    def test_follow_answers_each_new_result_as_a_hook_would_and_says_when_none_came(self) -> None:
+        self.serving(idle=10)
+        failing = self.follow(0, daemon.FOLLOW_SECONDS)
+        self.assertIn("fixture ✗ RESULT: FAIL", failing["output"]["overwatch"]["status"])
+        self.assertEqual(self.follow(failing["generation"], 0.5), {"generation": failing["generation"], "unchanged": True})
+        self.let_it_pass()
+        passing = self.follow(failing["generation"], daemon.FOLLOW_SECONDS)
+        self.assertIn("fixture ✓ RESULT: PASS", passing["output"]["overwatch"]["status"])
+        self.assertGreater(passing["generation"], failing["generation"])
+
+    def test_follow_refuses_an_event_from_outside_the_daemons_project(self) -> None:
+        self.serving(idle=10)
+        self.assertIn("error", self.follow(0, 0.5, self.data))
+
     def http(self, request: bytes) -> tuple[bytes, dict[str, str], bytes]:
         """The status line, headers and body the project's daemon answers request with, raw HTTP sent over its socket."""
         path = client.socket_path(self.project, self.data)
@@ -272,28 +316,6 @@ class DaemonTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=30, check=True)
         assert result.stdout.endswith("\n"), f"daemon.py connect printed {result.stdout!r}, not a line"
         return result.stdout
-
-    def test_stopping_a_watcher_mid_output_leaves_its_reading_to_its_own_thread(self) -> None:
-        flood = {"name": "flood", "argv": [sys.executable, "-c", "while True: print('x' * 1000, flush=True)"],
-                 "summary": "^RESULT:.*$", "failed": "FAIL"}
-        for _ in range(20):
-            watching = Watching(flood, self.project)
-            watching.start()
-            eventually(lambda: watching.activity()[0], lambda chunks: chunks > 0)
-            watching.stop()
-            self.assertFalse(watching.is_running())
-
-    def test_a_watcher_stopped_during_its_full_suite_never_starts_its_watch_command(self) -> None:
-        suite = {"name": "suite", "baseline": [sys.executable, "-c", "import time; print('running', flush=True); time.sleep(30)"],
-                 "argv": [sys.executable, "-c", f"open({str(self.result)!r}, 'w').write('started')"],
-                 "summary": "^RESULT:.*$", "failed": "FAIL"}
-        watching = Watching(suite, self.project)
-        watching.start()
-        eventually(lambda: watching.activity()[0], lambda chunks: chunks > 0)
-        watching.stop()
-        assert watching.thread is not None, "the watcher was started with no thread"
-        watching.thread.join(10)
-        self.assertFalse(self.result.exists(), "the watch command ran after the watcher was stopped")
 
     def event(self, name: str, cwd: Path | None = None) -> dict[str, object]:
         """A hook event of this name from session s1 in cwd, the project unless given, as a host sends it."""

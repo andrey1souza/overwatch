@@ -25,7 +25,6 @@ import argparse
 import json
 import os
 import signal
-import socketserver
 import sys
 import threading
 import time
@@ -36,7 +35,8 @@ from pathlib import Path
 
 from discovery import ConfigurationError, find_watchers, key_of, seconds_of
 from client import ask, data_root, socket_path
-from engine import answer_event, event_from
+from protocol import Server
+from engine import Event, answer_event, event_from, followed_output, guarded
 from reading import command_line
 from records import Report, report_from
 from running import COMMAND_TIMEOUT, TimedOut, timed_out_report
@@ -88,8 +88,11 @@ class Daemon:
             op = request.get("op")
             reply = (self.settled() if op == "settled" else self.changed(request.get("since"), request.get("wait", FOLLOW_SECONDS)) if op == "changed" else
                      self.reports_reply(self.watchings, set()) if op == "latest" else self.event(request.get("event")) if op == "event" else
-                     {"error": f"unknown request {op!r}; ask for latest, settled, changed or event"})
-        assert sum(key in reply for key in ("reports", "output", "error")) == 1, f"the reply {reply!r} to {op!r} gives not exactly one of reports, output and an error"
+                     self.follow(request.get("event"), request.get("since"), request.get("wait", FOLLOW_SECONDS)) if op == "follow" else
+                     {"error": f"unknown request {op!r}; ask for latest, settled, changed, event or follow"})
+        # A follow request that nothing answered within its wait says only so.
+        expected = 0 if op == "follow" and reply.get("unchanged") else 1
+        assert sum(key in reply for key in ("reports", "output", "error")) == expected, f"the reply {reply!r} to {op!r} gives not exactly one of reports, output and an error"
         return reply
 
     @contextmanager
@@ -119,17 +122,60 @@ class Daemon:
     def event(self, value: object) -> dict[str, object]:
         """The hook output for value, a host's hook event, answered as the engine answers it, with the reports of the
         daemon's own watchers; an error for an event that cannot be read or that comes from another project."""
+        assert self.root.is_absolute(), f"the daemon keeps state in {self.root}, a relative directory"
+        event = self.own_event(value)
+        if isinstance(event, str):
+            return {"error": event}
+        output = answer_event(event, self.root, self.settled_reports, self.project)
+        assert isinstance(output, dict), f"the engine answered {event.hook_event_name} with {type(output).__name__}, not hook output"
+        return {"output": output}
+
+    def own_event(self, value: object) -> Event | str:
+        """The hook event value holds, from inside the daemon's project; why not, when it cannot be read or comes from
+        another project."""
         assert self.project.is_absolute(), f"the daemon's project {self.project} is relative; resolve it"
         try:
             event = event_from(value)
         except ConfigurationError as error:
-            return {"error": str(error)}
+            return str(error)
         project = repository_of(Path(event.cwd).resolve()) if event.cwd else None
         if project != self.project:
-            return {"error": f"the event is from {event.cwd or 'no directory'}, not {self.project}; send it to its own project's daemon"}
-        output = answer_event(event, self.root, self.settled_reports, self.project)
-        assert isinstance(output, dict), f"the engine answered {event.hook_event_name} with {type(output).__name__}, not hook output"
-        return {"output": output}
+            return f"the event is from {event.cwd or 'no directory'}, not {self.project}; send it to its own project's daemon"
+        assert event.cwd, f"the event {event} from {self.project} names no directory"
+        return event
+
+    def follow(self, value: object, since: object, wait: object) -> dict[str, object]:
+        """Once the watchers have published more than since reports, the hook output their settled reports give the
+        session value names, a host's event, read as engine.py follow reads them, with how many they have published,
+        the generation to ask after next; after wait seconds with none, at most FOLLOW_SECONDS, that nothing changed."""
+        event = self.own_event(value)
+        problem = event if isinstance(event, str) else waiting_problem(since, wait)
+        if problem is not None:
+            return {"error": problem}
+        assert isinstance(event, Event) and isinstance(since, int), f"follow was given {event!r} since {since!r}"
+        generation = self.published_after(since, float(wait))
+        if generation <= since:
+            return {"generation": since, "unchanged": True}
+        try:
+            reports = self.settle(restart=False)
+        except ConfigurationError as error:
+            return {"error": str(error)}
+        output = guarded(lambda: followed_output(event, self.root, reports, self.project))
+        assert isinstance(output, dict), f"following {event.session_id} gave {output!r}, not hook output"
+        return {"generation": max(generation, self.generation()), "output": output}
+
+    def published_after(self, since: int, wait: float) -> int:
+        """How many reports the watchers have published, once that is more than since or wait seconds have passed."""
+        assert since >= 0 and 0 < wait <= FOLLOW_SECONDS, f"published_after was asked since {since} for {wait}s"
+        for _ in range(int(wait / TICK_SECONDS) + 1):
+            if self.discover_quietly() is not None or self.generation() > since:
+                break
+            time.sleep(TICK_SECONDS)
+            # A client waiting here is still following, so the daemon does not stop for want of one.
+            self.asked = time.monotonic()
+        generation = self.generation()
+        assert generation >= 0, f"the watchers have published {generation} reports"
+        return generation
 
     def settled_reports(self) -> list[Report]:
         """Every watcher's settled report, as settled answers a client, or ConfigurationError for why there are none."""
@@ -179,17 +225,11 @@ class Daemon:
         that nothing changed.
         A watch command that exited is not started again here, as a hook's settled request does that."""
         assert self.watchings is not None, "changed was asked of a daemon with no watchers list; build it with Daemon(project, root)"
-        if isinstance(since, bool) or not isinstance(since, int) or since < 0:
-            return {"error": f"changed was asked since {since!r}; give the generation the last reply gave, or 0"}
-        if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 < wait <= FOLLOW_SECONDS:
-            return {"error": f"changed was asked to wait {wait!r}s; give a positive number of seconds up to {FOLLOW_SECONDS:g}"}
-        for _ in range(int(wait / TICK_SECONDS) + 1):
-            if self.discover_quietly() is not None or self.generation() > since:
-                break
-            time.sleep(TICK_SECONDS)
-            # A client waiting here is still following, so the daemon does not stop for want of one.
-            self.asked = time.monotonic()
-        generation = self.generation()
+        problem = waiting_problem(since, wait)
+        if problem is not None:
+            return {"error": problem}
+        assert isinstance(since, int) and isinstance(wait, (int, float)), f"changed was given since {since!r} and wait {wait!r}"
+        generation = self.published_after(since, float(wait))
         if generation <= since:
             return {"reports": [], "generation": since, "unchanged": True}
         reply = self.settled(restart=False)
@@ -281,57 +321,15 @@ class Daemon:
         assert len(settled) + len(timed_out) == len(watchings), f"stopped waiting with {len(watchings) - len(settled) - len(timed_out)} watchers neither settled nor timed out"
         return timed_out
 
-class Server(socketserver.ThreadingUnixStreamServer):
-    """The daemon's socket, holding the daemon its answers come from. A follower's changed request waits for
-    a while, so stopping the daemon does not wait for the requests still open: their threads end with it."""
-
-    daemon_threads = True
-    block_on_close = False
-
-    def __init__(self, path: Path, daemon: Daemon) -> None:
-        assert not path.exists(), f"{path} already exists; unlink a stale socket before listening on it"
-        self.daemon = daemon
-        super().__init__(str(path), Answers)
-        assert path.exists(), f"listening on {path} made no socket there"
-
-
-class Answers(socketserver.StreamRequestHandler):
-    """Reads one request from a client and writes the daemon's reply: a JSON line answered with a JSON line, or an
-    HTTP POST whose body is that JSON, answered over HTTP, as a host that can only fetch over a socket asks."""
-
-    def handle(self) -> None:
-        server = self.server
-        assert isinstance(server, Server), f"answers came through {type(server).__name__}, not the daemon's Server"
-        line = self.rfile.readline()
-        http = line.startswith(b"POST ")
-        body = self.http_body() if http else line
-        try:
-            request = json.loads(body or b"{}")
-        except json.JSONDecodeError as error:
-            request = {"op": f"unreadable request: {error}"}
-        unreadable = not isinstance(request, dict) or str(request.get("op", "")).startswith("unreadable request")
-        reply = server.daemon.answer(request if isinstance(request, dict) else {"op": repr(request)})
-        assert isinstance(reply, dict), f"the daemon replied {reply!r}, not an object"
-        payload = json.dumps(reply).encode()
-        if http:
-            status = b"400 Bad Request" if unreadable else b"200 OK"
-            self.wfile.write(b"HTTP/1.1 " + status + b"\r\nContent-Type: application/json\r\nContent-Length: "
-                             + str(len(payload)).encode() + b"\r\nConnection: close\r\n\r\n" + payload)
-        else:
-            self.wfile.write(payload + b"\n")
-
-    def http_body(self) -> bytes:
-        """The body of the HTTP request whose request line was just read: its headers read past, then as many bytes as
-        its Content-Length gives; none when it gives none."""
-        length = 0
-        while (header := self.rfile.readline()) not in (b"\r\n", b"\n", b""):
-            name, _, value = header.decode("latin-1").partition(":")
-            if name.strip().lower() == "content-length" and value.strip().isdigit():
-                length = int(value.strip())
-        assert length >= 0, f"an HTTP request gave Content-Length {length}"
-        body = self.rfile.read(length) if length else b""
-        assert len(body) <= length, f"read {len(body)} bytes of a {length}-byte body"
-        return body
+def waiting_problem(since: object, wait: object) -> str | None:
+    """Why a client cannot wait for reports after generation since for wait seconds, as it asked; None when it can."""
+    if isinstance(since, bool) or not isinstance(since, int) or since < 0:
+        return f"a follower asked since {since!r}; give the generation the last reply gave, or 0"
+    if isinstance(wait, bool) or not isinstance(wait, (int, float)) or not 0 < wait <= FOLLOW_SECONDS:
+        return f"a follower asked to wait {wait!r}s; give a positive number of seconds up to {FOLLOW_SECONDS:g}"
+    assert since >= 0, f"since {since} passed the check for a generation"
+    assert wait <= FOLLOW_SECONDS, f"wait {wait} passed the check for at most {FOLLOW_SECONDS}s"
+    return None
 
 
 def serve(project: Path, root: Path, idle: float) -> None:
@@ -352,7 +350,7 @@ def serve(project: Path, root: Path, idle: float) -> None:
     # they cannot be read when they still cannot.
     unreadable = daemon.discover_quietly()
     assert unreadable is not None or all(each.thread is not None for each in daemon.watchings), f"{project}'s watchers were found but not started"
-    server = Server(path, daemon)
+    server = Server(path, daemon.answer)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     try:
         while not daemon.is_idle(idle):

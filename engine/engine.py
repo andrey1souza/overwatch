@@ -382,14 +382,22 @@ def follow(event: Event, root: Path, parent: int) -> Iterator[dict[str, Any]]:
         generation, reports = daemon.next_reports(cwd, root, generation, PARENT_SECONDS)
         if reports is None:
             continue
-        with locked(state_path(event, cwd, root), root) as session:
-            read = checked_state(session, cwd, Checking(followed=reports))
-            output = report_output(event, read, session)
-            save_state(session, read.current)
-        assert session.state.exists(), f"no state was saved for {cwd} at {session.state}; save_state must write it"
+        output = followed_output(event, root, reports, cwd)
         if output:
             assert json.loads(json.dumps(output)) == output, f"follow would print {output!r}, which is not plain JSON"
             yield output
+
+
+def followed_output(event: Event, root: Path, reports: list[Report], repository: Path) -> dict[str, Any]:
+    """The output for reports, settled results the watchers of the git repository at repository published unasked,
+    read for the session event names as a hook reads them and saved in the same state in root."""
+    assert repository.is_absolute() and root.is_absolute(), f"followed_output was given {repository} and data directory {root}; resolve both"
+    with locked(state_path(event, repository, root), root) as session:
+        read = checked_state(session, repository, Checking(followed=reports))
+        output = report_output(event, read, session)
+        save_state(session, read.current)
+    assert session.state.exists(), f"no state was saved for {repository} at {session.state}; save_state must write it"
+    return output
 
 
 def guarded(answer: Callable[[], dict[str, Any]]) -> dict[str, Any]:
