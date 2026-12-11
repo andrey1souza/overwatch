@@ -77,6 +77,32 @@ it('watchers settings configure an entry by name, and one turned off gives way t
   eq(found.rust.env, { RUST_BACKTRACE = '1' })
 end)
 
+local BAD_TIMEOUTS = { { '"60"', '60' }, { '0', 0 }, { '-1', -1 }, { 'true', true } }
+
+local function refusal_of(dir)
+  local ok, message = pcall(overwatch.find_watchers, dir)
+  eq(ok, false)
+  return message
+end
+
+it('a timeout that is not a positive number is refused with its field and value', function()
+  for _, bad in ipairs(BAD_TIMEOUTS) do
+    local at_top = project(vim.fn.tempname(), { baseline = { 'sh', '-c', 'true' }, summary = 'x', failed = 'y', timeout = bad[2] })
+    eq(refusal_of(at_top), ('.overwatch.json field \'timeout\' is %s; give the seconds a check may run as a positive number'):format(bad[1]))
+    local by_name = project(vim.fn.tempname(), { watchers = { rust = { timeout = bad[2] } } })
+    vim.fn.writefile({}, by_name .. '/Cargo.toml')
+    eq(refusal_of(by_name), ('.overwatch.json field \'timeout\' is %s; give the seconds a check may run as a positive number'):format(bad[1]))
+  end
+end)
+
+it('a positive number timeout applies to the project watcher and to a named entry', function()
+  local at_top = project(vim.fn.tempname(), { baseline = { 'sh', '-c', 'true' }, summary = 'x', failed = 'y', timeout = 120 })
+  eq(overwatch.find_watchers(at_top)[1].timeout, 120)
+  local by_name = project(vim.fn.tempname(), { watchers = { rust = { timeout = 2.5 } } })
+  vim.fn.writefile({}, by_name .. '/Cargo.toml')
+  eq(overwatch.find_watchers(by_name)[1].timeout, 2.5)
+end)
+
 it('a project with no marker and no command has no watcher', function()
   eq(overwatch.find_watchers(project(vim.fn.tempname(), { summary = 'x', failed = 'y' })), {})
   eq(overwatch.find_watchers(project(vim.fn.tempname())), {})

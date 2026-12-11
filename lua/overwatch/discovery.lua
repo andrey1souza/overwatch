@@ -26,11 +26,15 @@ local function language_of(watcher)
   return language
 end
 
---- The seconds a setting gives, or nil when it is not a positive number.
+--- The seconds a timeout setting gives, nil when it is absent; a setting that is no positive number is refused.
 local function seconds_of(setting)
-  local seconds = type(setting) == 'number' and setting > 0 and setting or nil
-  assert(seconds == nil or seconds == setting, ('%s was read as %s seconds'):format(vim.inspect(setting), vim.inspect(seconds)))
-  assert(seconds == nil or seconds > 0, ('%s seconds is not a positive number'):format(vim.inspect(seconds)))
+  local is_positive = type(setting) == 'number' and setting > 0
+  if setting ~= nil and not is_positive then
+    error(('%s field \'timeout\' is %s; give the seconds a check may run as a positive number'):format(M.OVERRIDE_PATH, vim.inspect(setting)), 0)
+  end
+  local seconds = is_positive and setting or nil
+  assert((seconds == nil) == (setting == nil), ('%s was read as %s seconds; only an absent setting gives none'):format(vim.inspect(setting), vim.inspect(seconds)))
+  assert(seconds == nil or (seconds == setting and seconds > 0), ('%s seconds is not the positive number %s'):format(vim.inspect(seconds), vim.inspect(setting)))
   return seconds
 end
 
