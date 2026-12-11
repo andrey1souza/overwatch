@@ -6,7 +6,7 @@
  */
 import { TABLE } from './table'
 import { assert } from './assert'
-import type { GatePolicy } from './gating'
+import { OVERRIDE_PATH, checkFields, compiled, settingsOf, type Override } from './override'
 
 /** A test watcher overwatch can run: the file that marks a project as its kind, the command, and how to read its output. */
 export type Watcher = {
@@ -43,32 +43,6 @@ export type Watcher = {
   env?: Readonly<Record<string, string>>
   timeout?: number
 }
-
-/** One watchers.json entry's settings in `.overwatch.json`, under `watchers` and its name; `env` is merged over the entry's. */
-export type WatcherSettings = {
-  enabled?: boolean
-  argv?: string[]
-  baseline?: string[]
-  summary?: string
-  failed?: string
-  env?: Record<string, string>
-  timeout?: number
-}
-
-/** The project's own `.overwatch.json`, shared with the Neovim plugin, every field optional. */
-export type Override = {
-  gate?: GatePolicy
-  enabled?: boolean
-  name?: string
-  argv?: string[]
-  baseline?: string[]
-  summary?: string
-  failed?: string
-  timeout?: number
-  watchers?: Record<string, WatcherSettings>
-}
-
-export const OVERRIDE_PATH = '.overwatch.json'
 
 /** One entry of watchers.json, the table every runtime reads: patterns are JavaScript regex source. */
 type Entry = {
@@ -172,14 +146,15 @@ export const LANGUAGES: readonly string[] = [...new Set(WATCHERS.map(languageOf)
 
 /** The watcher with the project's override of its name, commands and patterns; its language stays. */
 export function applyOverride(watcher: Watcher, override: Override): Watcher {
+  checkFields(override)
   const result = {
     ...watcher,
     language: languageOf(watcher),
     name: override.name ?? watcher.name,
     argv: override.argv ?? watcher.argv,
     baseline: override.baseline ?? watcher.baseline,
-    summary: override.summary === undefined ? watcher.summary : new RegExp(override.summary, 'm'),
-    failed: override.failed === undefined ? watcher.failed : new RegExp(override.failed),
+    summary: override.summary === undefined ? watcher.summary : compiled(override.summary, 'm'),
+    failed: override.failed === undefined ? watcher.failed : compiled(override.failed, ''),
     timeout: override.timeout ?? watcher.timeout,
   }
   assert(result.language === languageOf(watcher), `override changed ${watcher.name}'s language to ${result.language}; overrides may not set it`)
@@ -192,16 +167,17 @@ export function applyOverride(watcher: Watcher, override: Override): Watcher {
  * undefined when they turn it off. A sub-project's watcher is named after its entry, so it takes that entry's settings.
  */
 export function configure(watcher: Watcher, entry: string, override: Override): Watcher | undefined {
-  const settings = override.watchers?.[entry]
+  const settings = settingsOf(entry, override)
   if (settings === undefined) return watcher
   if (settings.enabled === false) return undefined
+  checkFields(settings)
   const env = settings.env === undefined ? watcher.env : { ...watcher.env, ...settings.env }
   const result: Watcher = {
     ...watcher,
     argv: settings.argv ?? watcher.argv,
     baseline: settings.baseline ?? watcher.baseline,
-    summary: settings.summary === undefined ? watcher.summary : new RegExp(settings.summary, 'm'),
-    failed: settings.failed === undefined ? watcher.failed : new RegExp(settings.failed),
+    summary: settings.summary === undefined ? watcher.summary : compiled(settings.summary, 'm'),
+    failed: settings.failed === undefined ? watcher.failed : compiled(settings.failed, ''),
     timeout: settings.timeout ?? watcher.timeout,
     ...(env === undefined ? {} : { env }),
   }
@@ -212,6 +188,7 @@ export function configure(watcher: Watcher, entry: string, override: Override): 
 
 /** A project no marker matches gets the override itself as its watcher, once it names a command, a summary line and a failure pattern. */
 export function overrideWatcher(override: Override): Watcher | undefined {
+  checkFields(override, ['argv', 'baseline'])
   const { argv, baseline, summary, failed } = override
   if ((argv === undefined && !baseline?.length) || summary === undefined || failed === undefined) return undefined
   const watcher = applyOverride({ name: 'project', language: 'project', marker: OVERRIDE_PATH }, override)
