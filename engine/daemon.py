@@ -153,7 +153,9 @@ class Daemon:
         if problem is not None:
             return {"error": problem}
         assert isinstance(event, Event) and isinstance(since, int), f"follow was given {event!r} since {since!r}"
-        generation = self.published_after(since, float(wait))
+        generation, unreadable = self.published_after(since, float(wait))
+        if unreadable is not None:
+            return {"error": unreadable}
         if generation <= since:
             return {"generation": since, "unchanged": True}
         try:
@@ -164,18 +166,21 @@ class Daemon:
         assert isinstance(output, dict), f"following {event.session_id} gave {output!r}, not hook output"
         return {"generation": max(generation, self.generation()), "output": output}
 
-    def published_after(self, since: int, wait: float) -> int:
-        """How many reports the watchers have published, once that is more than since or wait seconds have passed."""
+    def published_after(self, since: int, wait: float) -> tuple[int, str | None]:
+        """How many reports the watchers have published, once that is more than since or wait seconds have passed,
+        and why the project's watchers can no longer be read, which ends the wait at once; None while they can."""
         assert since >= 0 and 0 < wait <= FOLLOW_SECONDS, f"published_after was asked since {since} for {wait}s"
+        unreadable = None
         for _ in range(int(wait / TICK_SECONDS) + 1):
-            if self.discover_quietly() is not None or self.generation() > since:
+            unreadable = self.discover_quietly()
+            if unreadable is not None or self.generation() > since:
                 break
             time.sleep(TICK_SECONDS)
             # A client waiting here is still following, so the daemon does not stop for want of one.
             self.asked = time.monotonic()
         generation = self.generation()
         assert generation >= 0, f"the watchers have published {generation} reports"
-        return generation
+        return generation, unreadable
 
     def settled_reports(self) -> list[Report]:
         """Every watcher's settled report, as settled answers a client, or ConfigurationError for why there are none."""
@@ -229,7 +234,9 @@ class Daemon:
         if problem is not None:
             return {"error": problem}
         assert isinstance(since, int) and isinstance(wait, (int, float)), f"changed was given since {since!r} and wait {wait!r}"
-        generation = self.published_after(since, float(wait))
+        generation, unreadable = self.published_after(since, float(wait))
+        if unreadable is not None:
+            return {"error": unreadable}
         if generation <= since:
             return {"reports": [], "generation": since, "unchanged": True}
         reply = self.settled(restart=False)

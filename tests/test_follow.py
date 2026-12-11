@@ -103,6 +103,19 @@ class FollowTests(unittest.TestCase):
         self.assertIn("RESULT: FAIL", json.dumps(line))
         self.assertEqual((line["overwatch"]["guarded"], line["overwatch"]["waking"]), (True, False))
 
+    def test_a_follower_says_why_it_cannot_read_the_watchers_and_keeps_following(self) -> None:
+        self.settle_baseline()
+        follower = self.start_follower()
+        self.unreadable_override()
+        line = self.next_line(follower)
+        self.assertIn(".overwatch.json", str(line.get("systemMessage")))
+        self.assertIsNone(follower.poll())
+
+    def unreadable_override(self) -> None:
+        """Makes the project's .overwatch.json something no JSON reader can read, as a half-saved edit would."""
+        (self.project / ".overwatch.json").write_text("not json")
+        assert (self.project / ".overwatch.json").read_text() == "not json", "the override was not replaced"
+
     def test_follow_stops_with_the_process_that_started_it(self) -> None:
         pid = self.orphaned_follower()
         self.assertFalse(eventually(lambda: is_running(pid), lambda running: not running, 2 * engine.PARENT_SECONDS + 2))

@@ -22,6 +22,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 from collections.abc import Callable, Iterator, Mapping
 from dataclasses import asdict, replace
 from typing import Any
@@ -370,7 +371,9 @@ def integration_report(current: State) -> dict[str, Any]:
 def follow(event: Event, root: Path, parent: int) -> Iterator[dict[str, Any]]:
     """The output for each settled result the project's daemon gives after a watcher publishes, read as a hook
     reads one and saved in the same state, while the process parent still runs. Hooks keep telling the engine of
-    the session's edits, so a result after one may wake the agent, and another process's never does."""
+    the session's edits, so a result after one may wake the agent, and another process's never does. A problem that
+    stops the daemon answering, a mistake in .overwatch.json as the error says, is told once as a system message, and
+    the follower asks again after PARENT_SECONDS, so it follows again once the mistake is fixed."""
     import daemon
     cwd = repository_of(Path(event.cwd or os.getcwd()).resolve())
     assert root.is_absolute(), f"follow was given data directory {root}; pass what data_root returned"
@@ -378,8 +381,17 @@ def follow(event: Event, root: Path, parent: int) -> Iterator[dict[str, Any]]:
     if cwd is None or parent <= 1:
         return
     generation = 0
+    told: str | None = None
     while os.getppid() == parent:
-        generation, reports = daemon.next_reports(cwd, root, generation, PARENT_SECONDS)
+        try:
+            generation, reports = daemon.next_reports(cwd, root, generation, PARENT_SECONDS)
+        except ConfigurationError as error:
+            if str(error) != told:
+                told = str(error)
+                yield {"systemMessage": f"overwatch: {error}"}
+            time.sleep(PARENT_SECONDS)
+            continue
+        told = None
         if reports is None:
             continue
         output = followed_output(event, root, reports, cwd)

@@ -265,6 +265,14 @@ class DaemonTests(unittest.TestCase):
         self.assertIn("fixture ✓ RESULT: PASS", passing["output"]["overwatch"]["status"])
         self.assertGreater(passing["generation"], failing["generation"])
 
+    def test_follow_and_changed_say_why_when_the_watchers_cannot_be_read(self) -> None:
+        self.serving(idle=10)
+        generation = self.follow(0, daemon.FOLLOW_SECONDS)["generation"]
+        self.unreadable_override()
+        self.assertIn(".overwatch.json", self.follow(generation, 0.5).get("error", ""))
+        reply = daemon.ask(self.project, self.data, {"op": "changed", "since": generation, "wait": 0.5})
+        self.assertIn(".overwatch.json", reply.get("error", ""))
+
     def test_follow_refuses_an_event_from_outside_the_daemons_project(self) -> None:
         self.serving(idle=10)
         self.assertIn("error", self.follow(0, 0.5, self.data))
