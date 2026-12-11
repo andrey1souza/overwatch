@@ -331,7 +331,8 @@ class ClaudeSteps:
         shutil.copyfile(ROOT / ".claude-plugin" / "plugin.json", plugin / ".claude-plugin" / "plugin.json")
         # The fixture keeps its place beside hooks/, so its imports of the hooks resolve as they do in the repository.
         (plugin / "tests" / "fixtures").mkdir(parents=True)
-        shutil.copyfile(ROOT / "tests" / "fixtures" / "gating.ts", plugin / "tests" / "fixtures" / "gating.ts")
+        for name in ("gating.ts", "watchers.ts"):
+            shutil.copyfile(ROOT / "tests" / "fixtures" / name, plugin / "tests" / "fixtures" / name)
         fixture = json.dumps("./tests/fixtures/gating")
         bodies = "\n".join(self.claude_steps).split("// fresh hook instance after restart")
         source = f'''
