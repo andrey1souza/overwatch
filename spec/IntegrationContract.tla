@@ -36,7 +36,7 @@ These are integration capabilities, not user-selectable enforcement modes.
 *)
 Capabilities(h) ==
     [agent |-> h # "neovim",
-     waitsForCheck |-> h \in {"codex", "opencode1", "opencode2", "pi"},
+     waitsForCheck |-> h \in {"claude", "codex", "opencode1", "opencode2", "pi"},
      completion |-> CASE h \in {"claude", "codex"} -> "block"
                       [] h = "opencode1" -> "warn"
                       [] h = "opencode2" -> "queue"

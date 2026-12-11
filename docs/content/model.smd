@@ -69,10 +69,10 @@ These bounds exercise concurrency and policy combinations; passing them is not p
 `python3 scripts/model_traces.py --jar /path/to/tla2tools.jar` generates the result-layer traces.
 `python3 scripts/integration_traces.py --jar /path/to/tla2tools.jar` generates the host contracts.
 Both scripts contain input programs; TLC computes the expected observations.
-`model_traces.py` also has TLC walk the result model itself from a fixed seed, taking at each step only an action `Next` enables, and fails unless the walks take every action, timeouts and builds of an older version included; those walks are kept in `tests/fixtures/model-walks.*`, and an integration replays them from the change that makes it follow them.
-`--check` rejects stale TypeScript or JSON fixtures.
+`model_traces.py` also has TLC walk the result model itself from a fixed seed, taking at each step only an action `Next` enables, and fails unless the walks take every action, timeouts and builds of an older version included; those walks are kept in `tests/fixtures/model-walks.json`, and an integration replays them from the change that makes it follow them.
+`--check` rejects stale JSON fixtures.
 
-- Claude runs the production `register` hook chain with a controlled host protocol.
+- Claude runs the production `register` hook chain under Node, connected to the real daemon over its socket.
 - Codex uses real hook processes, commands, and file-backed state, including lock contention.
 - OpenCode and Pi run native callbacks through the real shared checker. Held-check requests, deferred context, persistent status, and correction counts are observed at their public callbacks.
 - Neovim runs the real watcher callbacks with controlled process I/O, checking status, editor actions, and late callbacks after shutdown.

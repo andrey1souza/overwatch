@@ -303,20 +303,19 @@ class ClaudeSteps:
         "const resuming = $.session.end({ reason: 'resume', sessionId: 's1', resume: { id: 's1' } })",
         'await clock.advance(1000)',
         'await resuming',
+        '// The resumed session answers its earlier correction without working on it, which a session',
+        '// that kept its suppression would let end without another.',
+        'const correction = prompts[0]!',
         'prompts.length = 0',
         'calls.length = 0',
-        'await clock.advance(500)',
-        "await $.tool.call({ tool: 'Edit', file_path: '/repo/example.py', old_string: 'a', new_string: 'b' })",
-        'calls.length = 0',
         'await clock.advance(1000)',
-        'expect(prompts.length).toBe(1)',
-        "await $.turn.start({ text: prompts[0]!, turnId: 'resumed-session' })",
+        "await $.turn.start({ text: correction, turnId: 'resumed-session' })",
         "await $.turn.complete({ ...ended, turnId: 'resumed-session' })",
     ))
 
     claude_resumed_session_corrects = partialmethod(verify_claude, phase='session-resumed', expectations=(
-        'expect(prompts.length).toBe(2)',
-        "expect(prompts[1]).toContain('29 warnings')",
+        'expect(prompts.length).toBe(1)',
+        "expect(prompts[0]).toContain('29 warnings')",
         'expect(calls).toEqual([])',
     ))
 

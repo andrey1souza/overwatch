@@ -30,11 +30,11 @@ settled = ["quiet"]
 
 # What every host shares: the table, reading reports, the gate, and the formal model.
 [contexts.domain]
-include = ["watchers.json", "hooks/watchers.ts", "hooks/table.ts", "hooks/gating.ts", "engine/gating.py", "engine/records.py", "hooks/assert.ts", "spec/**"]
+include = ["watchers.json", "engine/gating.py", "engine/records.py", "hooks/assert.ts", "spec/**"]
 # No host is named outside integrations.
 forbidden = ["claude", "codex", "opencode", "pi", "neovim", "nvim"]
 
 # Every host's adapter, in one context, so they all use the same words.
 [contexts.integrations]
-include = ["integrations/**", "hooks/register.ts", "hooks/state.ts", "hooks/project.ts", "hooks/delivery.ts", "hooks/completion.ts",
-           "hooks/toolchain.ts", "lua/**", "plugin/**"]
+include = ["integrations/**", "hooks/register.ts", "hooks/state.ts", "hooks/daemon.ts", "hooks/delivery.ts", "hooks/completion.ts",
+           "lua/**", "plugin/**"]

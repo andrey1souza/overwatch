@@ -260,7 +260,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -273,7 +273,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -286,41 +286,41 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": [], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `RequestPublish` occurs.
 - [Then]($text.attrs('then')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `Poll` occurs.
-- [Then]($text.attrs('then')) reply `allow`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
+- [Then]($text.attrs('then')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `Finish` occurs with result `{"primary": ["a"], "secondary": []}`.
-- [Then]($text.attrs('then')) reply `allow`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
+- [Then]($text.attrs('then')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `Respond` occurs.
-- [Then]($text.attrs('then')) reply `allow`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
+- [Then]($text.attrs('then')) reply `deny`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 
 ### [Claude Code - recovery decides protected action]($section.id('claude-code---recovery-decides-protected-action').attrs('verified'))
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `RequestPublish` occurs.
 - [Then]($text.attrs('then')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `Poll` occurs.
-- [Then]($text.attrs('then')) reply `deny`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
+- [Then]($text.attrs('then')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `Finish` occurs with result `{"primary": [], "secondary": []}`.
-- [Then]($text.attrs('then')) reply `deny`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
+- [Then]($text.attrs('then')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `Respond` occurs.
-- [Then]($text.attrs('then')) reply `deny`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
+- [Then]($text.attrs('then')) reply `allow`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 
 ### [Claude Code - completion does not queue duplicates]($section.id('claude-code---completion-does-not-queue-duplicates').attrs('verified'))
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -339,7 +339,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -362,7 +362,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -393,7 +393,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn idle.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -406,7 +406,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -433,7 +433,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": [], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -450,7 +450,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -477,7 +477,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -494,7 +494,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -513,7 +513,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -528,7 +528,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -547,7 +547,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": [], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -574,26 +574,26 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": [], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `RequestComplete` occurs.
 - [Then]($text.attrs('then')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `Poll` occurs.
-- [Then]($text.attrs('then')) reply `block`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 1; wakes: 0.
+- [Then]($text.attrs('then')) reply `pending`; session active; check running; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `Stop` occurs.
-- [Then]($text.attrs('then')) reply `cancelled`; session closed; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 1; wakes: 0.
+- [Then]($text.attrs('then')) reply `cancelled`; session closed; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `LateFinish` occurs with result `{"primary": ["a"], "secondary": []}`.
-- [Then]($text.attrs('then')) reply `cancelled`; session closed; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 1; wakes: 0.
+- [Then]($text.attrs('then')) reply `cancelled`; session closed; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 - [When]($text.attrs('when')) `Deliver` occurs.
-- [Then]($text.attrs('then')) reply `cancelled`; session closed; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 1; wakes: 0.
+- [Then]($text.attrs('then')) reply `cancelled`; session closed; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
 
 ### [Claude Code - inherited allow, selected ]($section.id('claude-code---inherited-allow-selected-').attrs('verified'))
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": ["a"], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -612,7 +612,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `["primary"]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": ["a"], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -631,7 +631,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [allow]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `allow`, selected checks `["secondary"]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": ["a"], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -650,7 +650,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [block]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `block`, selected checks `[]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": ["a"], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -669,7 +669,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [block]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `block`, selected checks `["primary"]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": ["a"], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.
@@ -688,7 +688,7 @@ Counters track failure deliveries, warnings, corrections, and idle wakeups; they
 
 [model-derived]($text.attrs('tag')) [Claude Code]($text.attrs('agent')) [block]($text.attrs('tag')) [turn]($text.attrs('tag'))
 
-[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/contracts.test.ts)
+[Executable replay](https://github.com/benomahony/overwatch/blob/main/tests/test_integration_contract.mjs)
 
 - [Given]($text.attrs('given')) inherited policy `block`, selected checks `["secondary"]` (empty means all), reports `{"primary": ["a"], "secondary": []}`, baseline `{"primary": ["a"], "secondary": []}`, and a turn in progress.
 - [And]($text.attrs('given')) reply `pending`; session active; check idle; visible report cleared (failing checks: none); context not pending; contexts: 0; warnings: 0; corrections: 0; wakes: 0.

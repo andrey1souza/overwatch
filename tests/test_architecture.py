@@ -23,6 +23,14 @@ RESOLVED_SCRIPT = re.compile(r"new URL\(\"\./([\w-]+\.py)\"")
 # The modules engine/client.py may import: the standard library's quick ones, so a command hook that loads it starts
 # about as fast as Python does.
 CLIENT_MODULES = {"__future__", "hashlib", "json", "os", "socket", "subprocess", "sys", "time"}
+# A call the Claude Code plugin makes on $, the runtime that is its only way to reach anything outside itself.
+ENGINE_CALL = re.compile(r"\$\.(\w+)\.(\w+)")
+# What the Claude Code plugin may ask of its runtime: connect to the daemon and ask it over its socket, and tell the
+# agent and the person what it answers. Starting a watcher, or reading a project's files, is the daemon's.
+CLAUDE_CALLS = {"clock.after", "clock.sleep", "http.fetch", "plugin.root", "process.run", "prompt.submit", "session.append",
+                "session.cwd", "session.id", "ui.status", "ui.toast"}
+# A Python script the Claude Code plugin names in the plugin's engine directory.
+ENGINE_SCRIPT = re.compile(r"/engine/([\w-]+\.py)")
 # How much longer than a bare Python start a Codex hook may take to answer an event its warm daemon answers at once.
 # Measured on an M-series Mac: Python starts in 15ms and the hook answers in 35ms, against 90ms when the hook loaded
 # the engine itself.
@@ -89,6 +97,13 @@ class ArchitectureTests(unittest.TestCase):
         for adapter in ("integrations/opencode.js", "integrations/pi.js"):
             with self.subTest(adapter=adapter):
                 self.assertNotIn("child_process", source(adapter))
+
+    def test_the_claude_plugin_reaches_only_its_daemon(self) -> None:
+        modules = sorted(path.relative_to(paths.ROOT).as_posix() for path in (paths.ROOT / "hooks").glob("*.ts"))
+        calls = {f"{noun}.{verb}" for module in modules for noun, verb in ENGINE_CALL.findall(source(module))}
+        self.assertLessEqual(calls, CLAUDE_CALLS)
+        self.assertIn("http.fetch", calls)
+        self.assertEqual({script for module in modules for script in ENGINE_SCRIPT.findall(source(module))}, {"daemon.py"})
 
     def test_the_codex_hook_loads_only_the_client_of_the_daemon(self) -> None:
         self.assertEqual(imported("integrations/codex.py") - {"__future__", "sys", "os"}, {"client"})

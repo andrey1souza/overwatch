@@ -8,6 +8,7 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { serialChecker } from '../../engine/check.js'
 import { piHost, v1Host, v2Host, buildOutput } from './integration-model-host.mjs'
 import { stopDaemons } from './daemons.mjs'
+import { claudeHost } from './claude-host.mjs'
 
 const NAMES = { primary: 'zig', secondary: 'zanity' }
 
@@ -98,6 +99,7 @@ function codexHost(project, check, session) {
 
 /** Native host setup is independent of the input program and its expected observations. */
 async function nativeContractHost({ trace, files, check, outputs, session }) {
+  if (trace.host === 'claude') return claudeHost(files.project, session)
   if (trace.host === 'codex') return codexHost(files.project, check, session)
   if (trace.host === 'pi') return piHost(files.project, check, session)
   if (trace.host === 'opencode1') return v1Host(files.project, check, outputs, session)
@@ -138,7 +140,7 @@ class ContractRunner {
       }
       if (kind === 'publish') return await this.host.publish() ? 'deny' : 'allow'
       const denied = await this.host.complete()
-      return denied ? ({ codex: 'block', pi: 'continue', opencode1: 'warn', opencode2: 'queue' }[this.trace.host]) : 'allow'
+      return denied ? ({ claude: 'block', codex: 'block', pi: 'continue', opencode1: 'warn', opencode2: 'queue' }[this.trace.host]) : 'allow'
     }).then(value => { if (!this.stopped) { this.ready = true; this.response = value } }).catch(error => { if (!this.stopped) throw error })
   }
 
@@ -175,7 +177,9 @@ class ContractRunner {
     if (event === 'Stop' && expected.persistentStatus) assert.equal(current.status, undefined, 'shutdown must clear status')
     assert.equal(all.reduce((sum, value) => sum + value.corrections, 0), expected.corrections, 'queued corrections')
     assert.equal(all.reduce((sum, value) => sum + value.warnings, 0), expected.warnings, 'idle warnings')
-    assert.equal(this.trace.host === 'opencode2' ? all.reduce((sum, value) => sum + value.corrections, 0) : 0, expected.wakes, 'idle wakeups')
+    // OpenCode 2 wakes the agent with its corrections; Claude Code with a prompt of its own; the rest never wake it.
+    const wakes = this.trace.host === 'opencode2' ? all.reduce((sum, value) => sum + value.corrections, 0) : all.reduce((sum, value) => sum + (value.wakes ?? 0), 0)
+    assert.equal(wakes, expected.wakes, 'idle wakeups')
   }
 
   /** Releases the held check with the trace's next snapshot and waits for its result. */
@@ -205,6 +209,8 @@ class ContractRunner {
       ['StartReport', () => (this.stopped || this.running ? undefined : this.host.start())],
       ['Deliver', () => (this.stopped ? undefined : this.host.context())],
       ['Stop', () => this.stop()], ['Restart', () => this.restart()],
+      // Only a host that tracks the agent's turns has a driver for them; the others ignore the turn events.
+      ['Turn', () => this.host.turn?.()], ['CorrectionTurn', () => this.host.correctionTurn?.()], ['StartTurn', () => this.host.startTurn?.()],
     ])
     if (event.startsWith('Request')) this.request(event)
     await actions.get(event)?.()
@@ -219,13 +225,21 @@ export async function contractHost(t, trace) {
   const payload = kind => ({ hook_event_name: kind, session_id: session.id, cwd: files.project, tool_name: 'Publish', tool_input: {},
     ...(trace.host === 'codex' ? {} : { integration: trace.host }) })
   files.set(trace.baseline)
-  await check(payload('SessionStart'))
+  // The Claude client tells the engine its session started as it connects, so its own start reads the baseline.
+  const early = trace.host === 'claude' ? await nativeContractHost({ trace, files, check, outputs, session }) : undefined
+  if (early) {
+    await early.start()
+    // Claude Code tells the session when the agent's turn starts, so a trace that runs in one starts it.
+    if (trace.inTurn) await early.startTurn()
+    // The turn's prompt is answered against the baseline, before the trace's reports replace it.
+    await early.settled()
+  } else await check(payload('SessionStart'))
   files.set(trace.reports)
   await check(payload('PreToolUse'))
-  const host = await nativeContractHost({ trace, files, check, outputs, session })
+  const host = early ?? await nativeContractHost({ trace, files, check, outputs, session })
   const runner = new ContractRunner({ trace, files, check, outputs, session, host })
   files.cleanup(async () => { files.release(); if (runner.running) await runner.running; runner.host.close() })
   if (trace.busy) await runner.begin()
-  assert(outputs.length >= 2, `contract setup produced ${outputs.length} outputs; establish baseline and current report`)
+  assert(outputs.length >= (early ? 1 : 2), `contract setup produced ${outputs.length} outputs; establish baseline and current report`)
   return runner
 }

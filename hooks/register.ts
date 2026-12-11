@@ -1,377 +1,120 @@
-import type { EngineInterface, Register, Timer } from 'claude-code'
+/**
+ * Overwatch for Claude Code: hands each session, tool and turn event to the project's daemon, which runs the
+ * project's watchers and answers each event as the engine does, and follows the daemon between turns for the
+ * results the watchers find on their own. The engine decides what the checks say and what they guard; this
+ * session decides when the agent is told, as Claude Code lets it be.
+ */
+import type { EngineInterface, HookFailure, Register } from 'claude-code'
 import { assert } from './assert'
-import { bringsInFiles, commandOf, protectedChecks } from './gating'
-import {
-  commandLine,
-  environmentIn,
-  exitMessage,
-  gaveUpMessage,
-  languageOf,
-  readReport,
-  readStreamed,
-  type Watcher,
-} from './watchers'
-import { repositoryOf, COMMIT, commitOf, isCommitted, findIn } from './project'
-import { toolchainOf, replacedToolchain, stopIfReplaced, restartOnReplaced } from './toolchain'
-import type { LiveWatcher, State, Run, Restart, Ending } from './state'
-import { QUIET_MS, setStatus, schedule, queue, queueEnvironment, writeLog, deliver } from './delivery'
-import { projectPolicy, guardedFailure, completeTurn } from './completion'
+import { FOLLOW_SECONDS, answer, ask, connect, eventOf, type Output } from './daemon'
+import { schedule, take } from './delivery'
+import { completeTurn } from './completion'
+import { initialState, type State } from './state'
+
+/** The tools the engine counts as an edit of the project's files, engine.py's EDITING_TOOLS as Claude Code names them. */
+const EDITING_TOOLS = new Set(['Bash', 'Edit', 'MultiEdit', 'NotebookEdit', 'Write'])
+
+/** How much longer than a follow request's wait the session gives its fetch, before it takes the daemon as gone. */
+const FOLLOW_GRACE_MS = 30_000
 
 /**
- * A watcher that ends within this long of its start counts as a quick exit and
- * waits before it restarts: this long after the first, doubling after each further one.
+ * Asks the daemon about event after the events already asked, so the engine reads each against the state the last
+ * one left, and takes what it says for the agent; the turn does not wait for it.
  */
-const RETRY_MS = 30_000
-
-/** After this many quick exits in a row, a watcher is no longer restarted on a timer, only as turns start. */
-const GIVE_UP_AFTER = 3
-
-/** Tools whose call may change the project's files; a watcher that is no long-running command reruns after each. */
-const EDITING_TOOLS = new Set(['Edit', 'Write', 'MultiEdit', 'NotebookEdit', 'Bash'])
-
-/** The spawn option that sets a watcher's env over overwatch's own; none when it sets none. */
-function envOf(watcher: Watcher): { env?: Record<string, string> } {
-  assert(watcher.env === undefined || Object.values(watcher.env).every(value => typeof value === 'string'), `${watcher.name}'s env ${JSON.stringify(watcher.env)} holds a value that is not a string; give each variable a string`)
-  const option = watcher.env === undefined ? {} : { env: { ...watcher.env } }
-  assert(option.env === undefined || Object.keys(option.env).length === Object.keys(watcher.env ?? {}).length, `the env option for ${watcher.name} lost variables of ${JSON.stringify(watcher.env)}; copy each`)
-  return option
-}
-
-/** Runs a command to its end and reports what it printed, unless it was stopped for a newer run first. */
-async function runOnce($: EngineInterface, run: Run, argv: readonly string[], isStale = () => false) {
-  const { state, live, watcher, cwd } = run
-  assert(argv.length > 0, `${watcher.name} was asked to run an empty command; give it argv or baseline`)
-  assert(live.kill === undefined, `${live.key} starts ${commandLine(watcher, argv)} while another run is still killable; stop it first`)
-  const child = $.process.spawn({ argv, cwd, ...envOf(watcher) })
-  live.kill = () => child.return({ code: null, signal: null })
-  let output = ''
-  let code: number | null
-  try {
-    for await (const { text } of child) output += text
-    ;({ code } = await child.result)
-  } catch (error) {
-    if (isStale()) return
-    setStatus($, state, live, `${watcher.name}: could not start ${commandLine(watcher, argv)}`)
-    $.ui.log(`overwatch: ${String(error)}`, { to: 'debug' })
-    return
-  } finally {
-    live.kill = undefined
-  }
-  if (!live.isWatching || isStale()) return
-  const report = readReport(watcher, output, code)
-  if (report === undefined) {
-    $.ui.log(`overwatch: ${commandLine(watcher, argv)} gave no summary:\n${output}`, { to: 'debug' })
-    return
-  }
-  await deliver($, run, report)
-}
-
-/**
- * Reruns the suite once the agent's edits go quiet, one run at a time. An edit
- * made while it runs stops that run, whose result would already be out of
- * date, and starts another.
- */
-function rerunOnChange($: EngineInterface, run: Run, argv: readonly string[]) {
-  assert(argv.length > 0, `${run.watcher.name} reruns an empty command; give it a baseline`)
-  let timer: Timer | undefined
-  let isRunning = false
-  let isPending = false
-  const rerun = async () => {
-    if (!run.live.isWatching) return
-    if (isRunning) {
-      isPending = true
-      await run.live.kill?.()
-      return
-    }
-    isRunning = true
-    isPending = false
-    await runOnce($, run, argv, () => isPending)
-    assert(run.live.kill === undefined, `${run.live.key}'s run ended but is still killable; clear live.kill when it ends`)
-    isRunning = false
-    if (isPending) await rerun()
-    assert(!isRunning || isPending, `${run.live.key} is marked running after its last run ended`)
-  }
-  run.live.changed = () => {
-    timer?.cancel()
-    timer = $.clock.after(QUIET_MS, () => void rerun())
-  }
-  assert(run.live.changed !== undefined, `${run.live.key} has no change handler after rerunOnChange`)
-}
-
-/** Watches until the watcher ends of itself, resolving how; a watcher with no command never ends. */
-async function watch($: EngineInterface, run: Run): Promise<Ending | undefined> {
-  const { state, live, watcher, cwd } = run
-  assert(live.isWatching, `${live.key} is asked to watch ${watcher.name} while not watching; set isWatching first`)
-  if (watcher.baseline !== undefined && watcher.baseline.length > 0) {
-    const text = `${watcher.name}: running the full suite`
-    setStatus($, state, live, text)
-    await runOnce($, run, watcher.baseline)
-    if (!live.isWatching) return undefined
-  }
-  if (watcher.argv === undefined) {
-    if (watcher.baseline !== undefined) rerunOnChange($, run, watcher.baseline)
-    if (live.isEdited) live.changed?.()
-    return undefined
-  }
-  const [startedAt, toolchain] = await Promise.all([$.clock.now(), toolchainOf($, watcher.argv[0])])
-  if (!live.isWatching) return undefined
-  live.toolchain = toolchain
-  const child = $.process.spawn({ argv: watcher.argv, cwd, ...envOf(watcher) })
-  live.kill = () => child.return({ code: null, signal: null })
-  setStatus($, state, live, `${watcher.name}: starting`)
-  let output = ''
-  let flush: Timer | undefined
-  let isStarted = true
-  try {
-    for await (const { text } of child) {
-      output += text
-      flush?.cancel()
-      flush = $.clock.after(QUIET_MS, () => {
-        const { report, rest } = readStreamed(watcher, output)
-        output = rest
-        if (report !== undefined) void deliver($, run, report)
-      })
-    }
-    flush?.cancel()
-    if (!live.isWatching) return undefined
-  } catch (error) {
-    flush?.cancel()
-    if (!live.isWatching) return undefined
-    $.ui.log(`overwatch: ${String(error)}`, { to: 'debug' })
-    isStarted = false
-    output += String(error)
-  } finally {
-    live.kill = undefined
-  }
-  if (!live.isWatching) return undefined
-  const endedAt = await $.clock.now()
-  assert(endedAt >= startedAt, `${watcher.name} ended at ${endedAt}, before it started at ${startedAt}; read both from $.clock`)
-  if (isStarted) await deliverExit($, run, output)
-  return { isStarted, startedAt, endedAt, output }
-}
-
-/** Delivers the last report before showing that the watcher exited. */
-async function deliverExit($: EngineInterface, run: Run, output: string) {
-  assert(run.live.kill === undefined, `${run.live.key} exited but is still killable; clear live.kill when it ends`)
-  const report = readReport(run.watcher, output)
-  if (report !== undefined) await deliver($, run, report)
-  assert(report === undefined || run.live.report === report, `${run.watcher.name}'s last report was not delivered to ${run.live.key}`)
-  if (run.live.isWatching) $.ui.toast(`overwatch: ${commandLine(run.watcher)} exited`)
-}
-
-/**
- * Finds the watchers of the git repository the session is in afresh, reading
- * its markers and override, so a
- * project scaffolded mid-session gets its watcher, and starts each that is
- * not running or waiting out a retry. One running a program PATH now finds
- * somewhere else is stopped, so it restarts on the new one. One search runs at
- * a time; asked for during one, another follows it. A watcher that exits asks
- * for another, see `restart`.
- */
-async function ensureAll($: EngineInterface, state: State) {
-  if (state.cwd === undefined) return
-  if (state.isFinding) {
-    state.isFindDue = true
-    return
-  }
-  // A search asked for during one runs once after it; asks come from hooks and exits, so each round answers all so far.
-  // The search stays marked running until its watchers have started, so a search asked for meanwhile waits its turn.
-  // Each round reads the session afresh, so a search a newer session asked for runs in that session's directory.
-  try {
-    do {
-      const { cwd, epoch } = state
-      if (cwd === undefined) break
-      state.isFinding = true
-      state.isFindDue = false
-      state.finding = findIn($, cwd)
-      const watchers = await state.finding.finally(() => {
-        state.finding = undefined
-      })
-      if (state.epoch !== epoch) continue
-      const now = await $.clock.now()
-      for (const { watcher, dir } of watchers) {
-        const key = `${languageOf(watcher)}:${dir}`
-        let found = state.liveWatchers.find(each => each.key === key)
-        if (found === undefined) {
-          found = liveWatcher(key, dir)
-          state.liveWatchers.push(found)
-        }
-        if (found.isWatching) void stopIfReplaced($, found)
-        if (found.isWatching || now < found.retryAt) continue
-        found.isWatching = true
-        void start($, state, found, watcher)
-      }
-      assert(watchers.every(({ watcher, dir }) => state.liveWatchers.some(each => each.key === `${languageOf(watcher)}:${dir}`)), `a watcher of ${cwd} has no live`)
-    } while (state.isFindDue)
-  } finally {
-    state.isFinding = false
-  }
-  assert(state.finding === undefined, `a search of ${state.cwd} left its finding ${state.finding} behind after it ended`)
-}
-
-async function start($: EngineInterface, state: State, live: LiveWatcher, watcher: Watcher) {
+function askInTurn($: EngineInterface, state: State, event: Promise<Record<string, unknown>>) {
   const { epoch } = state
-  assert(state.liveWatchers.includes(live), `live ${live.key} is not one of the session's; push it to state.liveWatchers first`)
-  live.watcher = watcher
-  live.isWatching = true
-  live.retryAt = 0
-  const ending = await watch($, { state, live, watcher, cwd: live.dir })
-  assert(ending === undefined || ending.endedAt >= ending.startedAt, `${watcher.name} ended at ${ending?.endedAt}, before it started at ${ending?.startedAt}`)
-  if (ending === undefined || state.epoch !== epoch) return
-  const replaced = await replacedToolchain($, live)
-  if (state.epoch !== epoch) return
-  if (replaced === undefined) await restart($, { state, live, watcher, ending })
-  else restartOnReplaced($, { state, live, watcher }, replaced)
+  assert(state.link !== undefined, `an event was asked of the daemon ${String(state.link)}; connect the session first`)
+  state.asking = state.asking.then(async () => {
+    const output = await answer($, state, await event)
+    if (state.epoch === epoch) take($, state, output)
+  }).catch(error => $.ui.toast(`overwatch: ${String(error)}`))
+  assert(state.asking instanceof Promise, 'asking lost its chain of events')
 }
 
 /**
- * After a watcher ends of itself: one that ran RETRY_MS or longer restarts at
- * once; a quick exit waits RETRY_MS, doubling with each one in a row, until
- * GIVE_UP_AFTER of them, when only a turn starts it again, still RETRY_MS
- * apart. The status line says it is down and the agent is told during a
- * turn, woken only once overwatch gives up, since until then the watcher
- * comes back on its own. One that cannot run in this environment is told of
- * once, in the environment summary, and never wakes the agent.
+ * Follows the daemon for the session's results until the session ends: each answer is taken for the agent as a
+ * hook's is. A problem the daemon names is told once and asked again after a wait; a daemon that stopped is
+ * connected to again.
  */
-async function restart($: EngineInterface, { state, live, watcher, ending }: Restart) {
+async function follow($: EngineInterface, state: State) {
   const { epoch } = state
-  const { isStarted, startedAt, endedAt, output } = ending
-  assert(live.watcher === watcher, `${live.key} restarts ${watcher.name} but runs ${live.watcher?.name}`)
-  const isQuick = !isStarted || endedAt - startedAt < RETRY_MS
-  live.quickExits = isQuick ? live.quickExits + 1 : 0
-  live.isWatching = false
-  const what = isStarted ? `${commandLine(watcher)} exited` : `could not start ${commandLine(watcher)}`
-  const environment = environmentIn(output)
-  if (environment !== undefined) queueEnvironment($, { state, live, watcher }, environment)
-  if (live.quickExits >= GIVE_UP_AFTER) {
-    live.retryAt = endedAt + RETRY_MS
-    const status = `${what} ${live.quickExits} times in a row; retrying at the first turn after ${RETRY_MS / 1000}s`
-    setStatus($, state, live, `${watcher.name}: ${status}`)
-    if (live.quickExits === GIVE_UP_AFTER && environment === undefined) {
-      const text = gaveUpMessage(watcher, live.quickExits, RETRY_MS, await writeLog($, live, output))
-      queue($, { state, live }, `exited:${output}`, { text, isWaking: true, kind: 'exit' })
+  assert(state.link !== undefined, `a session connected to the daemon ${String(state.link)} was followed; connect it first`)
+  let since = 0
+  let told: string | undefined
+  while (state.epoch === epoch && state.link !== undefined) {
+    const request = { op: 'follow', event: await eventOf($, state, 'Follow'), since, wait: FOLLOW_SECONDS }
+    const reply = await ask($, state.link, request, FOLLOW_SECONDS * 1000 + FOLLOW_GRACE_MS).catch(() => undefined)
+    if (state.epoch !== epoch) return
+    if (reply === undefined) {
+      if (!await reconnect($, state, epoch)) return
+      // A daemon started afresh counts its watchers' reports from none again.
+      since = 0
+      continue
     }
-    return
+    if (typeof reply.error === 'string') {
+      if (reply.error !== told) take($, state, { systemMessage: `overwatch: ${reply.error}` })
+      told = reply.error
+      await $.clock.sleep(FOLLOW_SECONDS * 1000)
+      continue
+    }
+    told = undefined
+    assert(typeof reply.generation === 'number' && reply.generation >= since, `the daemon answered generation ${String(reply.generation)} after ${since}`)
+    since = reply.generation
+    if (reply.output !== undefined) take($, state, reply.output as Output)
   }
-  const delay = isQuick ? RETRY_MS * 2 ** (live.quickExits - 1) : 0
-  assert(delay < RETRY_MS * 2 ** GIVE_UP_AFTER, `${watcher.name} waits ${delay}ms to restart after ${live.quickExits} quick exits; it should have given up`)
-  live.retryAt = endedAt + delay
-  setStatus($, state, live, `${watcher.name}: ${what}, restarting ${delay === 0 ? 'now' : `in ${delay / 1000}s`}`)
-  if (delay === 0) state.onWatcherEnded?.()
-  else
-    $.clock.after(delay, () => {
-      if (state.epoch === epoch) state.onWatcherEnded?.()
-    })
-  if (environment !== undefined || !state.isTurnRunning) return
-  queue($, { state, live }, `exited:${output}`, { text: exitMessage(watcher, delay), isWaking: false, kind: 'exit' })
 }
 
-/** Stops every watcher and forgets what the session found and told, so the next session starts afresh. */
-async function stop($: EngineInterface, state: State) {
+/** Connects the session to its daemon again, as one that ran out of clients stops; whether it is connected. */
+async function reconnect($: EngineInterface, state: State, epoch: number): Promise<boolean> {
+  assert(state.cwd !== undefined, `a session in ${String(state.cwd)} was connected again; start it first`)
+  const link = await connect($, state.cwd)
+  if (state.epoch !== epoch) return false
+  if (link === undefined || 'error' in link) {
+    state.link = undefined
+    if (link !== undefined) $.ui.toast(`overwatch: ${link.error}`)
+    return false
+  }
+  assert(link.socket.startsWith('/'), `connecting named socket ${link.socket}; daemon.py connect names an absolute path`)
+  state.link = link
+  return true
+}
+
+/** Tells the person why overwatch could not answer an event, which Claude Code then handles as it would without it. */
+function tellFailure($: EngineInterface, event: string, error: HookFailure) {
+  assert(event !== '', `a failed hook was told with the event name ${JSON.stringify(event)}; name the event it failed on`)
+  assert(error.kind === 'throw' || error.kind === 'timeout', `the ${event} hook failed as ${String(error.kind)}`)
+  $.ui.toast(`overwatch: could not check ${event}: ${error.message ?? `${error.kind} after ${error.budget}ms`}`)
+}
+
+/** Starts the session in cwd: connects it to its project's daemon, tells it the session started, and follows it. */
+async function begin($: EngineInterface, state: State, cwd: string) {
+  assert(cwd.startsWith('/'), `the session started in ${cwd}; Claude Code gives its absolute directory`)
+  state.epoch += 1
+  state.cwd = cwd
+  const { epoch } = state
+  if (!await reconnect($, state, epoch)) return
+  askInTurn($, state, eventOf($, state, 'SessionStart'))
+  void follow($, state)
+  assert(state.cwd === cwd, `the session started in ${cwd} moved to ${state.cwd}`)
+}
+
+/** Ends the session: stops following, forgets what waits for the agent, and clears the status line. */
+function end($: EngineInterface, state: State) {
+  const before = state.epoch
+  state.epoch += 1
   state.cwd = undefined
-  state.onWatcherEnded = undefined
+  state.link = undefined
   state.completionCorrection = undefined
   state.isCorrectionTurn = false
   state.isEditedSinceCorrection = false
-  state.head = undefined
   state.isTurnRunning = false
   state.isPromptQueued = false
   state.isToldThisTurn = false
-  state.epoch += 1
   state.flushing?.cancel()
-  state.outbox.clear()
-  state.environment.clear()
-  const liveWatchers = state.liveWatchers.map(each => {
-    each.isWatching = false
-    each.retryAt = 0
-    each.quickExits = 0
-    each.toolchain = undefined
-    each.changed = undefined
-    each.wasFailing = false
-    each.baseline = undefined
-    each.isEdited = false
-    each.isEditedSinceResult = false
-    each.report = undefined
-    each.told = undefined
-    each.status = undefined
-    return each.kill?.()
-  })
-  await Promise.all([...liveWatchers, state.finding])
-  assert(state.liveWatchers.every(each => !each.isWatching), `liveWatchers ${state.liveWatchers.filter(each => each.isWatching).map(each => each.key)} still watch after stop`)
-  assert(state.outbox.size === 0, `${state.outbox.size} messages wait after stop; the next session must start afresh`)
+  state.outbox = []
   $.ui.status(undefined)
-}
-
-/** A new live for the watcher of one language in dir, watching nothing yet. */
-const liveWatcher = (key: string, dir: string): LiveWatcher => {
-  assert(key.endsWith(`:${dir}`), `live watcher key ${key} does not end with its directory ${dir}; key live watchers by language and dir`)
-  const made: LiveWatcher = {
-    watcher: undefined,
-    report: undefined,
-    key,
-    dir,
-    isWatching: false,
-    retryAt: 0,
-    quickExits: 0,
-    kill: undefined,
-    toolchain: undefined,
-    changed: undefined,
-    wasFailing: false,
-    baseline: undefined,
-    isEdited: false,
-    isEditedSinceResult: false,
-    origin: 'session',
-    told: undefined,
-    status: undefined,
-  }
-  assert(made.key === key && made.dir === dir, `live watcher for ${key} was made with key ${made.key} and dir ${made.dir}`)
-  return made
-}
-
-/**
- * Notes the commit the session's baselines belong to, and takes fresh ones once it moves under the session, as a
- * pull or checkout brings in failures the agent did not make. Each check reruns, stopping a run still reading the
- * old commit, and its next result is its baseline unless the agent edits first. A commit keeps the baselines, even
- * one made in the same step as an edit, since it changes no file, unless `command`, the step that moved HEAD, ran a
- * git operation that can bring in files, as a squash merge committed in the same step does.
- */
-async function rebaselineOnMove($: EngineInterface, state: State, command = '') {
-  const { cwd, epoch } = state
-  assert(state.head === undefined || COMMIT.test(state.head), `the session's HEAD ${state.head} is not a commit id; note only what commitOf returns`)
-  if (cwd === undefined) return
-  const root = await repositoryOf($, cwd)
-  const head = root === undefined ? undefined : await commitOf($, root)
-  if (state.epoch !== epoch || head === undefined || head === state.head) return
-  assert(root !== undefined, `HEAD ${head} was read with no repository for ${cwd}; read it only from one`)
-  const from = state.head
-  state.head = head
-  if (from === undefined || (!bringsInFiles(command) && await isCommitted($, root, from, head)) || state.epoch !== epoch) return
-  for (const each of state.liveWatchers) {
-    each.baseline = undefined
-    each.isEdited = false
-    each.isEditedSinceResult = false
-    each.changed?.()
-  }
-  assert(state.liveWatchers.every(each => each.baseline === undefined && !each.isEdited), `a live watcher kept its baseline after HEAD moved to ${head}; clear each`)
-}
-
-/**
- * A tool that ran is work, so the same correction may be told again, except in the correction's own turn, where
- * inspecting it is the answer to it. An editing tool also reruns each check and may have moved HEAD.
- */
-async function afterTool($: EngineInterface, state: State, tool: string, command = '') {
-  assert(tool !== '', `a tool call named the tool ${JSON.stringify(tool)}; pass the name of the tool the agent called`)
-  if (!state.isCorrectionTurn) state.completionCorrection = undefined
-  assert(!state.isCorrectionTurn || state.completionCorrection !== undefined, `the correction turn lost its correction after ${tool}; keep it while the turn answers it`)
-  if (!EDITING_TOOLS.has(tool)) return
-  state.isEditedSinceCorrection = true
-  for (const each of state.liveWatchers) {
-    each.isEdited = true
-    each.isEditedSinceResult = true
-    each.changed?.()
-  }
-  await rebaselineOnMove($, state, command)
-  assert(state.liveWatchers.every(each => each.isEdited || each.baseline === undefined), `a live watcher was not marked edited after ${tool}; mark each so its next result is read against the edit`)
+  assert(state.outbox.length === 0 && state.link === undefined, `an ended session kept ${state.outbox.length} messages or the daemon ${String(state.link)}`)
+  assert(state.epoch === before + 1, `ending the session moved it from epoch ${before} to ${state.epoch}; end it once`)
 }
 
 /** Notes whether a starting turn is overwatch's own correction, submitted with that correction's text. */
@@ -381,57 +124,68 @@ function startTurn(state: State, text: string) {
   assert(!state.isCorrectionTurn || text.startsWith('overwatch: '), `the turn ${JSON.stringify(text)} was taken for overwatch's correction; only its own text starts one`)
 }
 
-/** A session's state before it starts: no directory, liveWatchers or messages. */
-const initialState = (): State => {
-  const state: State = {
-    cwd: undefined,
-    epoch: 0,
-    isTurnRunning: false,
-    isPromptQueued: false,
-    head: undefined,
-    completionCorrection: undefined,
-    isCorrectionTurn: false,
-    isEditedSinceCorrection: false,
-    isToldThisTurn: false,
-    outbox: new Map(),
-    flushing: undefined,
-    environment: new Set(),
-    isFinding: false,
-    finding: undefined,
-    isFindDue: false,
-    onWatcherEnded: undefined,
-    liveWatchers: [],
-  }
-  assert(state.liveWatchers.length === 0 && state.outbox.size === 0, `a new session starts with ${state.liveWatchers.length} liveWatchers and ${state.outbox.size} messages`)
-  assert(!state.isTurnRunning && !state.isFinding, 'a new session starts with a turn or search running')
-  return state
+/**
+ * A tool that ran is work, so the same correction may be told again, except in the correction's own turn, where
+ * inspecting it is the answer to it. An editing tool's call is handed to the engine, which checks what it changed.
+ */
+function afterTool($: EngineInterface, state: State, tool: string, input: Record<string, unknown>) {
+  assert(tool !== '', `a tool call named the tool ${JSON.stringify(tool)}; pass the name of the tool the agent called`)
+  if (!state.isCorrectionTurn) state.completionCorrection = undefined
+  if (!EDITING_TOOLS.has(tool)) return
+  state.isEditedSinceCorrection = true
+  askInTurn($, state, eventOf($, state, 'PostToolUse', { tool_name: tool, tool_input: input }))
+  assert(state.isEditedSinceCorrection, `an edit with ${tool} was not noted as work since the correction`)
+}
+
+/** Why the engine refuses the tool call, or undefined when it allows it. */
+async function refusal($: EngineInterface, state: State, tool: string, input: Record<string, unknown>): Promise<string | undefined> {
+  assert(tool !== '', `a tool call named the tool ${JSON.stringify(tool)}; pass the name of the tool the agent called`)
+  assert(state.link !== undefined, `the ${tool} call was asked of the daemon ${String(state.link)}; connect the session first`)
+  const output = await answer($, state, await eventOf($, state, 'PreToolUse', { tool_name: tool, tool_input: input }))
+  const decision = output.hookSpecificOutput
+  if (output.systemMessage !== undefined && decision === undefined) $.ui.toast(output.systemMessage)
+  return decision?.permissionDecision === 'deny' ? decision.permissionDecisionReason ?? 'overwatch: relevant checks block this action' : undefined
+}
+
+/** Why the engine refuses to let the turn end, or undefined when it may, once the events before it are answered. */
+async function stopRefusal($: EngineInterface, state: State): Promise<string | undefined> {
+  assert(state.link !== undefined, `a turn was ended with the daemon ${String(state.link)} to ask; connect the session first`)
+  const { epoch } = state
+  await state.asking
+  // A session that ended while the events before this one were answered has no turn left to hold.
+  if (state.epoch !== epoch) return undefined
+  assert(state.cwd !== undefined, `the session still in epoch ${epoch} has the directory ${String(state.cwd)}; only ending it clears it`)
+  const output = await answer($, state, await eventOf($, state, 'Stop'))
+  if (output.overwatch !== undefined) $.ui.status(output.overwatch.status ?? undefined)
+  return output.decision === 'block' ? output.reason ?? 'overwatch: relevant checks fail' : undefined
 }
 
 export const register: Register = on => {
+  // Without Claude Code's own file edits among them, every failure would be taken for another process's change.
+  assert(EDITING_TOOLS.has('Edit') && EDITING_TOOLS.has('Write'), `the tools counted as edits, ${[...EDITING_TOOLS]}, leave out Edit or Write`)
   const state = initialState()
-  assert(state.cwd === undefined, `overwatch registered with session directory ${state.cwd}; it is set when the session starts`)
-  assert(state.epoch === 0, `overwatch registered at epoch ${state.epoch}; start from initialState()`)
+  assert(state.cwd === undefined && state.link === undefined, 'overwatch registered with a session already started')
 
   on('session.start', async ($, e, next) => {
     const started = await next(e)
-    if (!e.isInteractive) return started
-    state.cwd = e.cwd
-    state.onWatcherEnded = () => void ensureAll($, state)
-    void ensureAll($, state)
-    void rebaselineOnMove($, state)
+    if (e.isInteractive) await begin($, state, e.cwd)
     return started
+  }).catch(($, e, next) => {
+    tellFailure($, 'the session start', next.error)
+    return next(e)
   })
 
   on('tool.call', async ($, e, next) => {
-    if (state.liveWatchers.some(each => each.report?.isFailed)) {
-      const policy = await projectPolicy($, state)
-      const checks = protectedChecks(e.tool, e, policy)
-      const reason = checks === undefined ? undefined : guardedFailure(state, policy, checks)
-      if (reason !== undefined) return { deny: reason }
-    }
+    const { tool, ...input } = e
+    const reason = state.link === undefined ? undefined : await refusal($, state, tool, input)
+    if (reason !== undefined) return { deny: reason }
     const result = await next(e)
-    await afterTool($, state, e.tool, commandOf(e))
+    if (state.link !== undefined) afterTool($, state, tool, input)
     return result
+  }).catch(($, e, next) => {
+    // The tool runs as it would without overwatch; one that already ran keeps its result and does not run again.
+    tellFailure($, `${e.tool}'s call`, next.error)
+    return next(e)
   })
 
   on('turn.start', ($, e, next) => {
@@ -440,29 +194,28 @@ export const register: Register = on => {
     state.isToldThisTurn = state.isPromptQueued
     state.isPromptQueued = false
     schedule($, state)
-    void ensureAll($, state)
-    void rebaselineOnMove($, state)
+    if (state.link !== undefined) askInTurn($, state, eventOf($, state, 'UserPromptSubmit'))
     return next(e)
   })
 
   on('turn.complete', async ($, e, next) => {
-    if (e.agentId === undefined) {
+    if (e.agentId === undefined && state.link !== undefined) {
       const isAnswered = !e.isAborted && e.reason === 'answer'
-      const reason = await completeTurn($, state, isAnswered)
+      const reason = await completeTurn($, state, isAnswered, () => stopRefusal($, state))
       if (reason !== undefined) return { text: reason }
-      if (!isAnswered) return next(e)
     }
-    void ensureAll($, state)
+    return next(e)
+  }).catch(($, e, next) => {
+    tellFailure($, 'the end of the turn', next.error)
     return next(e)
   })
 
   on('session.end', async ($, e, next) => {
     if (e.reason === 'clear') return next(e)
-    await stop($, state)
+    end($, state)
     if (e.reason === 'resume') {
-      state.cwd = await $.session.cwd()
-      state.onWatcherEnded = () => void ensureAll($, state)
-      $.clock.after(0, () => void ensureAll($, state))
+      const cwd = await $.session.cwd()
+      $.clock.after(0, () => void begin($, state, cwd))
     }
     return next(e)
   })

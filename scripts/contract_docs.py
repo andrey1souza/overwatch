@@ -51,8 +51,8 @@ def render_contract(row: dict) -> list[str]:
     initial = states[0]
     lines.extend([f"#### {HOST_NAMES[host]} - {title}", '',
                   f"Tags: model-derived, {host}, {row['inherited']}, {initial['delivery']}.", '',
-                  f'[Executable replay]({SOURCE}/' + ('tests/contracts.test.ts' if host == 'claude' else
-                  'tests/integration_contract_spec.lua' if host == 'neovim' else 'tests/test_integration_contract.mjs') + ')', '',
+                  f'[Executable replay]({SOURCE}/' + ('tests/integration_contract_spec.lua' if host == 'neovim' else
+                  'tests/test_integration_contract.mjs') + ')', '',
                   f"- **Given** inherited policy `{row['inherited']}`, selected checks `{json.dumps(row['selected'])}` "
                   f"(empty means all), reports `{json.dumps(row['reports'], sort_keys=True)}`, baseline `{json.dumps(row['baseline'], sort_keys=True)}`, "
                   f"and a turn {'in progress' if row['inTurn'] else 'idle'}.",

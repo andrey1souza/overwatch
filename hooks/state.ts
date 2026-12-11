@@ -1,80 +1,55 @@
 /**
- * The state a Claude Code session keeps: its live watchers, the messages waiting to reach the agent, and the turn.
+ * The state a Claude Code session keeps: its project's daemon, the messages waiting to reach the agent, and the turn.
  */
 import type { Timer } from 'claude-code'
-import type { Report, Watcher } from './watchers'
+import { assert } from './assert'
 
-/** One watcher's place beside the others: a language in the project or one of its sub-projects, or a checker such as zanity. */
-export type LiveWatcher = {
-  watcher: Watcher | undefined
-  report: Report | undefined
-  /** The watcher's language and the real path it runs in, which stay the same while the watcher run there may change. */
-  key: string
-  dir: string
-  isWatching: boolean
-  /** When a watcher that ended soon after its start may be started again. */
-  retryAt: number
-  /** How many times in a row the watcher ended within RETRY_MS of its start. */
-  quickExits: number
-  kill: (() => Promise<unknown>) | undefined
-  /** The real path the running watch command's program had on PATH when it started, so a swapped toolchain restarts it. */
-  toolchain: string | undefined
-  changed: (() => void) | undefined
-  wasFailing: boolean
-  /** The first result that was not an environment error: what the project was like when the session found it. */
-  baseline: Report | undefined
-  /** Whether the agent edited since the watcher was found, so a first result may already hold its changes. */
-  isEdited: boolean
-  /** Whether the agent edited since this watcher's previous result; a result without one follows another process's change. */
-  isEditedSinceResult: boolean
-  /** Whose change the latest result followed; an unchanged result repeated with no edit keeps it. */
-  origin: 'session' | 'outside'
-  /** What the agent was last told of this watcher, so a failure that repeats is told once. */
-  told: string | undefined
-  /** This watcher's part of the plugin's one status line. */
-  status: string | undefined
-}
+/** Where the session's project's daemon answers: the git repository it checks and the Unix socket it listens on. */
+export type Link = { project: string; socket: string }
 
-/** A message for the agent, waiting to go with the others that arrive with it; each live has at most one of each kind waiting. */
-export type Message = { text: string; isWaking: boolean; kind: 'report' | 'exit' | 'environment' | 'baseline' }
+/**
+ * A message for the agent, waiting to go with the others that arrive with it; one that wakes may start a turn. Its
+ * signature is the engine's for the failures it tells of, undefined for one that tells of none.
+ */
+export type Message = { text: string; isWaking: boolean; signature?: string | null }
 
 export type State = {
-  /** The interactive session's directory; undefined before it starts and once it ends. */
+  /** The session's directory, once it starts; undefined before and after. */
   cwd: string | undefined
-  /** Bumped when the session ends, so a check still in flight starts nothing. */
+  /** The project's daemon, once the session is connected to it; undefined outside a git repository. */
+  link: Link | undefined
+  /** Counts session starts and ends, so work begun for an earlier session drops what it finds. */
   epoch: number
   isTurnRunning: boolean
   isPromptQueued: boolean
-  /** The commit the session's baselines belong to; undefined until it is read, and when it cannot be. */
-  head: string | undefined
-  /** Last completion correction; only useful work or changed findings may request another pass. */
-  completionCorrection: string | undefined
-  /** Whether the running turn is that correction's own, whose tools do not earn it another copy. */
-  isCorrectionTurn: boolean
-  /** Whether the agent edited since the last correction was submitted; a guard that changed without one is not submitted again. */
-  isEditedSinceCorrection: boolean
-  /** Whether the running turn has had its one message from overwatch. */
   isToldThisTurn: boolean
-  /** The messages not yet sent, by their live's key and kind. */
-  outbox: Map<string, Message>
+  /** The correction the agent was last sent for a guarded completion, while it stands. */
+  completionCorrection: string | undefined
+  isCorrectionTurn: boolean
+  isEditedSinceCorrection: boolean
+  outbox: Message[]
   flushing: Timer | undefined
-  /** Each watcher's environment error the agent has been told of, so each is told once. */
-  environment: Set<string>
-  /** Whether the project is being searched for watchers, and whether it should be again once that is done. */
-  isFinding: boolean
-  finding: Promise<{ watcher: Watcher; dir: string }[]> | undefined
-  isFindDue: boolean
-  /** Asks for a fresh search when a watcher ends: the session's answer to that event, set while it runs. */
-  onWatcherEnded: (() => void) | undefined
-  /** One for each watcher found so far, in the order found, which is the status line's order. */
-  liveWatchers: LiveWatcher[]
+  /** The session's events after the agent's edits, asked one at a time, so the engine reads each after the last. */
+  asking: Promise<unknown>
 }
 
-/** One watcher running in its live: what each step of a run needs. */
-export type Run = { state: State; live: LiveWatcher; watcher: Watcher; cwd: string }
-
-/** Everything needed to decide whether and when a watcher should restart. */
-export type Restart = { state: State; live: LiveWatcher; watcher: Watcher; ending: Ending }
-
-/** How a watcher ended of itself, its process exited or never started, when, and what it printed after its last report. */
-export type Ending = { isStarted: boolean; startedAt: number; endedAt: number; output: string }
+/** A session's state before it starts: not connected, with no messages and no turn running. */
+export function initialState(): State {
+  const state: State = {
+    cwd: undefined,
+    link: undefined,
+    epoch: 0,
+    isTurnRunning: false,
+    isPromptQueued: false,
+    isToldThisTurn: false,
+    completionCorrection: undefined,
+    isCorrectionTurn: false,
+    isEditedSinceCorrection: false,
+    outbox: [],
+    flushing: undefined,
+    asking: Promise.resolve(),
+  }
+  assert(state.cwd === undefined && state.link === undefined && state.epoch === 0, `a new session starts in ${String(state.cwd)}, connected to ${String(state.link)}`)
+  assert(state.outbox.length === 0 && !state.isTurnRunning, `a new session starts with ${state.outbox.length} messages and a turn running: ${state.isTurnRunning}`)
+  return state
+}

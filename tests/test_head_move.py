@@ -10,7 +10,10 @@ import unittest
 
 from codex_hook import CodexHook, read, write
 import gating
-import git_commands
+from paths import ROOT
+
+# The shell commands the command reader must tell apart, by whether they can bring in files the agent did not make.
+COMMANDS = ROOT / "tests" / "fixtures" / "git-commands.json"
 
 
 class HeadMoveTests(CodexHook):
@@ -93,9 +96,7 @@ class HeadMoveTests(CodexHook):
         self.assertIn("Full output:", failed["hookSpecificOutput"]["additionalContext"])
 
     def test_commands_that_bring_in_files_are_told_from_commits(self) -> None:
-        corpus = json.loads(read(git_commands.SOURCE))
-        self.assertEqual(read(git_commands.TARGET), git_commands.render_commands(),
-                         "run python3 scripts/git_commands.py after editing git-commands.json")
+        corpus = json.loads(read(COMMANDS))
         for command in corpus["bringing"]:
             self.assertTrue(gating.brings_in_files(command), command)
         for command in corpus["commits"] + corpus["unseen"]:
