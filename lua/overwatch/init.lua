@@ -1,303 +1,284 @@
--- overwatch for Neovim: runs the project's test watchers beside the editor, one for each language it
--- has, shows the latest results in the status line and loads each failing build into the quickfix list.
+-- overwatch for Neovim: a client of the project's overwatch daemon, which runs its test watchers. It shows each
+-- check's latest result in the status line, loads each failing build into the quickfix list, and asks the daemon to
+-- check again after each save. python3 runs the daemon.
 local M = {}
 
-local discovery = require('overwatch.discovery')
-local reading = require('overwatch.reading')
-
-M.OVERRIDE_PATH = discovery.OVERRIDE_PATH
-M.WATCHERS = discovery.WATCHERS
-M.find_watchers = discovery.find_watchers
-M.vim_regex = reading.vim_regex
-M.last_build = reading.last_build
-M.read_report = reading.read_report
-M.status_line = reading.status_line
-
+-- How long saves must go quiet before the daemon is asked to check again.
 local QUIET_MS = 400
-
--- A watcher that ends within this long of its start counts as a quick exit and waits before it restarts: this long
--- after the first, doubling after each further one. After GIVE_UP_AFTER in a row, only :OverwatchStart restarts it.
+-- How often the client looks at what it has to ask the daemon next.
+local TICK_MS = 100
+-- How long one changed request waits for a watcher to publish before the daemon answers that none has.
+local FOLLOW_SECONDS = 30
+-- How long to wait before asking again after the daemon could not be reached or could not read the watchers.
 M.RETRY_MS = 30000
-local GIVE_UP_AFTER = 3
 
--- Each run is one watcher at work: its process, its part of the status line, and its rerun after saves.
-local state = { cwd = nil, runs = {} }
+local ROOT = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h:h')
+
+-- epoch counts starts and stops, so a reply to a request made before the latest one is dropped. reports holds each
+-- check's latest report and status line by key, in the order keys holds them. Each tick asks what is due: connecting
+-- until link is known, following from generation, and checking once saved_at is QUIET_MS past. A request the daemon
+-- did not answer clears link, so the next tick connects again, which starts a daemon; after failures in a row, it
+-- waits RETRY_MS first, as it does after the daemon says the watchers cannot be read.
+local state = {
+  epoch = 0, cwd = nil, timer = nil, reports = {}, keys = {}, error = nil,
+  link = nil, connecting = false, connect_at = 0, failures = 0,
+  following = false, follow_at = 0, generation = 0, asking = false, saved_at = nil,
+  -- Counted across starts: the checks the daemon has answered, and the replies dropped as a stop made them stale.
+  checks = 0, dropped = 0,
+}
+
+--- What the client is doing: whether it found a daemon, whether the directory is outside any git repository, whether
+--- a request waits for the watchers to publish, how many checks the daemon has answered, and how many replies were
+--- dropped because a stop made them stale.
+function M.info()
+  local outside = state.link == nil and not state.connecting and state.connect_at == math.huge and state.error == nil
+  local info = { connected = state.link ~= nil, outside = outside, following = state.following, checks = state.checks, dropped = state.dropped }
+  assert(not (info.connected and info.outside), ('the client is connected to %s outside any git repository'):format(vim.inspect(state.link)))
+  assert(info.checks >= 0 and info.dropped >= 0, ('the client counts %d checks and %d dropped replies'):format(info.checks, info.dropped))
+  return info
+end
 
 --- The latest results, for a status line component.
 function M.status()
-  local parts = {}
-  for _, run in ipairs(state.runs) do
-    if run.status ~= '' then parts[#parts + 1] = run.status end
-  end
-  assert(#parts <= #state.runs, ('%d status parts for %d runs'):format(#parts, #state.runs))
+  if state.error then return 'overwatch error: ' .. vim.split(state.error, '\n', { plain = true })[1] end
+  local parts = vim.tbl_map(function(key) return state.reports[key].status end, state.keys)
+  assert(#parts == #state.keys, ('%d status parts for %d checks'):format(#parts, #state.keys))
   local line = table.concat(parts, ' · ')
   assert(#parts == 0 or vim.startswith(line, 'overwatch '), ('the status line %q does not start with overwatch'):format(line))
   return line
 end
 
---- Shows text as the run's part of the status line.
-local function set_status(run, text)
-  assert(vim.startswith(text, 'overwatch '), ('%q is not an overwatch status; start it with overwatch and the watcher\'s name'):format(text))
-  run.status = text
-  assert(run.status ~= '', ('%s was given an empty status'):format(run.watcher.name))
+--- Whether epoch is still the current start, so what was asked under it may be shown.
+local function is_current(epoch)
+  assert(type(epoch) == 'number', ('is_current was given epoch %s'):format(vim.inspect(epoch)))
+  assert(epoch <= state.epoch, ('epoch %d is ahead of the current %d'):format(epoch, state.epoch))
+  return epoch == state.epoch
+end
+
+--- Whether a reply to a request made under epoch comes too late to show, counting it when it does.
+local function is_stale(epoch)
+  local stale, before = not is_current(epoch), state.dropped
+  if stale then state.dropped = state.dropped + 1 end
+  assert(state.dropped == before + (stale and 1 or 0), ('dropping a reply for epoch %d counted %d, from %d'):format(epoch, state.dropped, before))
+  assert(state.dropped >= 0, ('the client counts %d dropped replies'):format(state.dropped))
+  return stale
+end
+
+--- Tells the user once why the daemon gave no reports, and shows it in the status line until it does.
+local function tell_error(text)
+  assert(type(text) == 'string' and text ~= '', ('tell_error was given %s; pass why there are no reports'):format(vim.inspect(text)))
+  if text ~= state.error then vim.notify('overwatch: ' .. text, vim.log.levels.ERROR) end
+  state.error = text
+  assert(state.error == text, 'tell_error did not keep the error it told')
   vim.cmd.redrawstatus()
 end
 
---- Whether run is still one start made and stop has not ended.
-local function is_running(run)
-  assert(type(run.index) == 'number' and run.index >= 1, ('a run has index %s; start numbers runs from 1'):format(tostring(run.index)))
-  assert(run.watcher ~= nil, ('run %d has no watcher'):format(run.index))
-  return state.runs[run.index] == run
+--- Tells the user when a check starts failing or fails differently, and when it is green again.
+local function tell_change(old, new)
+  assert(type(new) == 'table' and type(new.name) == 'string', ('tell_change was given report %s'):format(vim.inspect(new)))
+  assert(old == nil or old.name == new.name, ('tell_change compared %s with %s'):format(old and old.name, new.name))
+  local is_same = old ~= nil and old.failed == new.failed and old.summary == new.summary
+  if new.failed and not is_same then
+    local failures = new.failures or {}
+    local failing = #failures > 0 and (' (%s)'):format(table.concat(vim.list_slice(failures, 1, 3), ', ')) or ''
+    vim.notify(('overwatch %s: %s%s; :copen for the report'):format(new.name, new.summary, failing), vim.log.levels.ERROR)
+  elseif old and old.failed and not new.failed then
+    vim.notify(('overwatch %s: green again. %s'):format(new.name, new.summary), vim.log.levels.INFO)
+  end
 end
 
---- Loads every failing watcher's report into one quickfix list, so two languages failing at once do not overwrite
---- each other's. A watcher back to green leaves the list, which is only replaced while it is still overwatch's.
-local function update_quickfix(is_failed)
-  assert(type(is_failed) == 'boolean', ('update_quickfix was given is_failed %s'):format(vim.inspect(is_failed)))
+--- Loads every failing check's output into one quickfix list, so two failing at once do not overwrite each
+--- other's. When none fails, a list that is still overwatch's is emptied, and anyone else's is left alone.
+local function update_quickfix()
   local lines, names = {}, {}
-  for _, run in ipairs(state.runs) do
-    local failing, watcher = run.failing_lines, run.watcher
-    if failing then
-      vim.list_extend(lines, failing)
-      names[#names + 1] = watcher.name
+  for _, key in ipairs(state.keys) do
+    local report = state.reports[key].report
+    if report.failed then
+      vim.list_extend(lines, vim.split(report.text or '', '\n', { plain = true }))
+      names[#names + 1] = report.name
     end
   end
-  assert(not is_failed or #names > 0, ('is_failed is %s but none of the %d runs holds failing lines (names: %s); deliver sets them first'):format(tostring(is_failed), #state.runs, vim.inspect(names)))
-  local title = vim.fn.getqflist({ title = 1 }).title
-  if not is_failed and not vim.startswith(title, 'overwatch') then return end
+  assert(#names <= #state.keys, ('%d failing checks of %d'):format(#names, #state.keys))
+  assert(#names > 0 or #lines == 0, ('%d quickfix lines from no failing check'):format(#lines))
+  if #names == 0 and not vim.startswith(vim.fn.getqflist({ title = 1 }).title, 'overwatch') then return end
   vim.fn.setqflist({}, 'r', { title = 'overwatch ' .. table.concat(names, ', '), lines = lines, efm = vim.o.errorformat })
 end
 
---- Shows a run's report: its status, the quickfix list while it fails, and a notice when it fails or recovers.
-local function deliver(run, report)
-  local watcher = run.watcher
-  set_status(run, M.status_line(watcher, report))
-  local is_recovery = not report.is_failed and run.was_failing
-  run.was_failing = report.is_failed
-  run.failing_lines = report.is_failed and vim.split(report.text, '\n', { plain = true }) or nil
-  assert(run.was_failing == report.is_failed, ('%s recorded was_failing %s for a report with is_failed %s'):format(watcher.name, tostring(run.was_failing), tostring(report.is_failed)))
-  assert((run.failing_lines ~= nil) == report.is_failed, ('%s keeps failing lines only while it fails'):format(watcher.name))
-  if report.is_failed or is_recovery then update_quickfix(report.is_failed) end
-  if report.is_failed then
-    local failing = #report.failures > 0 and (' (%s)'):format(table.concat(vim.list_slice(report.failures, 1, 3), ', ')) or ''
-    vim.notify(('overwatch %s: %s%s; :copen for the report'):format(watcher.name, report.summary, failing), vim.log.levels.ERROR)
-  elseif is_recovery then
-    vim.notify(('overwatch %s: green again. %s'):format(watcher.name, report.summary), vim.log.levels.INFO)
+--- Shows the reports a reply gives. A complete reply holds every check, so a check it lacks is no longer shown;
+--- any other updates only the checks it holds.
+local function deliver(reply, is_complete)
+  local reports, statuses = reply.reports or {}, reply.statuses or {}
+  assert(#reports == #statuses, ('the daemon gave %d reports with %d status lines'):format(#reports, #statuses))
+  local before = state.reports
+  if is_complete then state.reports, state.keys = {}, {} end
+  for index, report in ipairs(reports) do
+    local key = report.name .. '\0' .. (report.dir or '')
+    if not state.reports[key] then state.keys[#state.keys + 1] = key end
+    state.reports[key] = { report = report, status = statuses[index] }
+    tell_change(before[key] and before[key].report, report)
   end
+  state.error = nil
+  assert(vim.tbl_count(state.reports) == #state.keys, ('%d reports kept under %d keys'):format(vim.tbl_count(state.reports), #state.keys))
+  update_quickfix()
+  vim.cmd.redrawstatus()
 end
 
---- The command argv runs, as a person would type it.
-local function command_line(argv)
-  assert(type(argv) == 'table' and #argv > 0, ('command_line was given %s; pass a watcher\'s argv or baseline'):format(vim.inspect(argv)))
-  local line = table.concat(argv, ' ')
-  assert(vim.startswith(line, argv[1]), ('%q does not start with its program %s'):format(line, argv[1]))
-  return line
-end
-
---- Tells the user a command gave no result, with the last lines it printed.
-local function report_broken(run, argv, why, output)
-  assert(type(output) == 'string', ('report_broken was given %s output for %s'):format(type(output), run.watcher.name))
-  local lines = vim.split(vim.trim(output), '\n', { plain = true })
-  local shown = vim.list_slice(lines, math.max(1, #lines - 9))
-  assert(#shown >= 1 and #shown <= 10, ('report_broken would show %d lines of %s; it shows the last one to ten'):format(#shown, run.watcher.name))
-  local tail = table.concat(shown, '\n')
-  set_status(run, ('overwatch %s: %s %s'):format(run.watcher.name, command_line(argv), why))
-  vim.notify(('overwatch: %s %s\n%s'):format(command_line(argv), why, tail), vim.log.levels.ERROR)
-end
-
---- Starts argv, handing each chunk of output to on_output on the main loop.
-local function spawn(run, argv, on_output, on_exit)
-  assert(state.cwd ~= nil, ('%s was spawned before start set the project directory'):format(run.watcher.name))
-  local function read(err, data)
-    assert(err == nil, ('reading what %s printed failed: %s'):format(command_line(argv), tostring(err)))
-    assert(data == nil or type(data) == 'string', ('%s printed a %s, not text'):format(command_line(argv), type(data)))
-    if data then vim.schedule(function() on_output(data) end) end
+--- Sends request to the daemon on link's socket as one JSON line and hands its JSON reply, or why there is none, to
+--- on_reply on the main loop, once.
+local function ask(link, request, on_reply)
+  assert(type(link.socket) == 'string', ('ask was given link %s; pass what connect gave'):format(vim.inspect(link)))
+  assert(type(request.op) == 'string', ('ask was given request %s with no op'):format(vim.inspect(request)))
+  local pipe, received, is_done = vim.uv.new_pipe(false), '', false
+  local function finish(reply, why)
+    assert(reply ~= nil or type(why) == 'string', ('%s ended with neither a reply nor why: %s'):format(request.op, vim.inspect(why)))
+    assert(reply == nil or type(reply) == 'table', ('the daemon replied to %s with %s, not an object'):format(request.op, vim.inspect(reply)))
+    if is_done then return end
+    is_done = true
+    if not pipe:is_closing() then pipe:close() end
+    vim.schedule(function() on_reply(reply, why) end)
   end
-  local cwd = run.watcher.dir and (state.cwd .. '/' .. run.watcher.dir) or state.cwd
-  local ok, process = pcall(vim.system, argv, { cwd = cwd, env = run.watcher.env, stdout = read, stderr = read }, function(result)
-    vim.schedule(function() on_exit(result) end)
+  pipe:connect(link.socket, function(connect_error)
+    if connect_error then return finish(nil, ('could not reach the daemon at %s: %s'):format(link.socket, connect_error)) end
+    pipe:write(vim.json.encode(request) .. '\n')
+    pipe:read_start(function(read_error, chunk)
+      if read_error or not chunk then return finish(nil, read_error or 'the daemon closed the connection without a reply') end
+      received = received .. chunk
+      local line = received:match('^(.-)\n')
+      if line then finish(vim.json.decode(line, { luanil = { object = true, array = true } }), nil) end
+    end)
+  end)
+end
+
+--- Records that the daemon gave no reply, as when it stopped: the next tick connects again, which starts one, at
+--- once the first time and RETRY_MS later after that, telling the user why.
+local function lost(why)
+  assert(type(why) == 'string', ('lost was given %s; pass why the daemon gave no reply'):format(vim.inspect(why)))
+  state.link, state.failures = nil, state.failures + 1
+  if state.failures > 1 then
+    tell_error(why)
+    state.connect_at = vim.uv.now() + M.RETRY_MS
+  end
+  assert(state.link == nil and state.failures >= 1, ('lost left link %s after %d failures'):format(vim.inspect(state.link), state.failures))
+end
+
+--- Finds the project holding the directory and the socket of its daemon, started when none runs; tells the user why
+--- when it cannot, and tries again RETRY_MS later. Outside a git repository there is no project, and nothing is asked.
+local function connect(epoch)
+  assert(state.cwd ~= nil and not state.connecting, ('connect was called with directory %s while connecting is %s'):format(state.cwd, state.connecting))
+  local argv = { 'python3', ROOT .. '/engine/daemon.py', 'connect', state.cwd }
+  state.connecting = true
+  local ok, started = pcall(vim.system, argv, { text = true }, function(result)
+    vim.schedule(function()
+      if is_stale(epoch) then return end
+      state.connecting = false
+      local is_read, link = pcall(vim.json.decode, result.stdout or '')
+      local problem = (result.code ~= 0 or not is_read or type(link) ~= 'table')
+        and ('%s failed: %s'):format(table.concat(argv, ' '), vim.trim((result.stderr or '') .. (result.stdout or '')))
+        or link.error
+      if problem then
+        tell_error(problem)
+        state.connect_at = vim.uv.now() + M.RETRY_MS
+      elseif link.socket then
+        state.link = link
+      else
+        state.connect_at = math.huge
+      end
+    end)
   end)
   if not ok then
-    set_status(run, ('overwatch %s: could not start %s'):format(run.watcher.name, command_line(argv)))
-    return nil
+    state.connecting, state.connect_at = false, math.huge
+    tell_error(('python3 is required to run the overwatch daemon: %s'):format(started))
   end
-  assert(process ~= nil, ('vim.system started %s but gave no process'):format(command_line(argv)))
-  run.process = process
-  return process
+  assert(state.connecting or state.connect_at > 0, ('connect neither started nor said why: %s'):format(vim.inspect(started)))
 end
 
---- Runs a command to its end and reports what it printed, unless it was stopped for a newer run first.
-local function run_once(run, argv, done, is_stale)
-  assert(type(done) == 'function', ('run_once for %s was given no done callback'):format(run.watcher.name))
-  local output = ''
-  local process = spawn(run, argv, function(data) output = output .. data end, function(result)
-    assert(type(result.code) == 'number', ('%s ended with exit code %s'):format(command_line(argv), tostring(result.code)))
-    run.process = nil
-    if not is_running(run) then return end
-    if not (is_stale and is_stale()) then
-      local report = M.read_report(run.watcher, output, result.code)
-      if report then
-        deliver(run, report)
-      else
-        report_broken(run, argv, 'gave no summary', output)
-      end
+--- Asks the daemon for every check's report as of now, running each suite with no watch command again.
+local function check(epoch)
+  assert(state.link ~= nil and not state.asking, ('check was asked with link %s while asking is %s'):format(vim.inspect(state.link), state.asking))
+  state.asking, state.saved_at = true, nil
+  ask(state.link, { op = 'check' }, function(reply, why)
+    if is_stale(epoch) then return end
+    state.asking = false
+    if not reply then
+      state.saved_at = state.saved_at or 0
+      return lost(why)
     end
-    done()
+    state.failures, state.checks = 0, state.checks + 1
+    if reply.error then tell_error(reply.error) else deliver(reply, true) end
   end)
-  if process == nil then done() end
+  assert(state.asking, ('check for epoch %d sent no request'):format(epoch))
 end
 
---- Reruns the suite once saves go quiet, one run at a time. A save made while it runs stops that run, whose result
---- would already be out of date, and starts another.
-local function rerun_on_save(run)
-  assert(run.rerun == nil, ('%s already reruns on save; begin it once for each start'):format(run.watcher.name))
-  local timer, is_busy, is_pending = vim.uv.new_timer(), false, false
-  local function rerun()
-    if not is_running(run) then return end
-    if is_busy then
-      assert(run.process ~= nil, ('%s is busy with no process to stop; run_once clears busy when its run ends'):format(run.watcher.name))
-      is_pending = true
-      run.process:kill(15)
+--- Waits for the daemon's watch commands to publish after the generation last seen, and shows their settled reports.
+local function follow(epoch)
+  assert(state.link ~= nil and not state.following, ('follow was asked with link %s while following is %s'):format(vim.inspect(state.link), state.following))
+  state.following = true
+  ask(state.link, { op = 'changed', since = state.generation, wait = FOLLOW_SECONDS }, function(reply, why)
+    if is_stale(epoch) then return end
+    state.following = false
+    if not reply then
+      state.generation = 0
+      return lost(why)
+    end
+    state.failures = 0
+    if reply.error then
+      tell_error(reply.error)
+      state.follow_at = vim.uv.now() + M.RETRY_MS
       return
     end
-    is_busy, is_pending = true, false
-    run_once(run, run.watcher.baseline, function()
-      is_busy = false
-      if is_pending then run.rerun(0) end
-    end, function() return is_pending end)
-    assert(not is_pending, ('a save to %s was pending before its run had begun'):format(run.watcher.name))
-  end
-  -- After delay ms with no further call: QUIET_MS after a save, at once after a run a save stopped.
-  run.rerun = function(delay)
-    assert(type(delay) == 'number' and delay >= 0, ('%s was asked to rerun after %s ms'):format(run.watcher.name, tostring(delay)))
-    assert(is_running(run), ('%s was asked to rerun after stop ended it'):format(run.watcher.name))
-    timer:start(delay, 0, vim.schedule_wrap(rerun))
-  end
-  assert(type(run.rerun) == 'function', ('%s registered no rerun'):format(run.watcher.name))
+    if not reply.unchanged then deliver(reply, false) end
+    state.generation = reply.generation or state.generation
+  end)
+  assert(state.following, ('follow for epoch %d sent no request'):format(epoch))
 end
 
---- After a watcher ends of itself: one that ran RETRY_MS or longer restarts at once; a quick exit waits RETRY_MS,
---- doubling with each one in a row, until GIVE_UP_AFTER of them, when it is left stopped with what it last printed.
-local function restart(run, started_at, what, output)
-  assert(type(run.begin_again) == 'function', ('%s cannot restart: start gives each run its begin_again'):format(run.watcher.name))
-  local is_quick = vim.uv.now() - started_at < M.RETRY_MS
-  run.quick_exits = is_quick and run.quick_exits + 1 or 0
-  if run.quick_exits >= GIVE_UP_AFTER then
-    report_broken(run, run.watcher.argv, ('%s %d times in a row; :OverwatchStart to retry'):format(what, run.quick_exits), output)
+--- Sends whatever is due: a connect until the daemon is found, a follow while none waits, and a check once saves
+--- have gone quiet.
+local function tick(epoch)
+  if not is_current(epoch) then return end
+  local now = vim.uv.now()
+  assert(now >= 0, ('the clock reads %d'):format(now))
+  if state.link == nil then
+    if not state.connecting and now >= state.connect_at then connect(epoch) end
     return
   end
-  local delay = is_quick and M.RETRY_MS * 2 ^ (run.quick_exits - 1) or 0
-  assert(delay >= 0 and delay <= M.RETRY_MS * 2 ^ (GIVE_UP_AFTER - 2), ('%s would wait %d ms to restart, past its longest backoff'):format(run.watcher.name, delay))
-  local when = delay == 0 and 'now' or ('in %ds'):format(delay / 1000)
-  set_status(run, ('overwatch %s: %s, restarting %s'):format(run.watcher.name, what, when))
-  vim.notify(('overwatch: %s %s, restarting %s'):format(command_line(run.watcher.argv), what, when), vim.log.levels.WARN)
-  vim.defer_fn(function()
-    if is_running(run) then run.begin_again(run) end
-  end, delay)
+  if not state.following and now >= state.follow_at then follow(epoch) end
+  if state.saved_at and not state.asking and now - state.saved_at >= QUIET_MS then check(epoch) end
+  assert(state.link == nil or state.following or now < state.follow_at, ('tick for epoch %d left the daemon unfollowed'):format(epoch))
 end
 
---- Delivers the latest complete build in what the watch command has printed, keeping what no summary ends yet.
-local function flush_builds(run, printed)
-  if not is_running(run) then return end
-  local before = #printed.output
-  local lines = printed.output:match('^(.*\n)') or ''
-  local report = M.read_report(run.watcher, lines)
-  if report == nil then return end
-  local _, remaining = M.last_build(run.watcher, lines)
-  assert(#remaining <= #lines, ('%s left %d bytes unread of the %d it read'):format(run.watcher.name, #remaining, #lines))
-  printed.output = remaining .. printed.output:sub(#lines + 1)
-  assert(#printed.output <= before, ('flushing %s grew its output from %d to %d bytes'):format(run.watcher.name, before, #printed.output))
-  deliver(run, report)
-end
-
---- Runs the watcher's watch command, delivering each build once its output goes quiet, and restarts it if it ends.
-local function watch(run)
-  local watcher = run.watcher
-  assert(type(watcher.argv) == 'table' and #watcher.argv > 0, ('%s has no watch command to run'):format(watcher.name))
-  local printed, recent, flush = { output = '' }, '', vim.uv.new_timer()
-  local started_at = vim.uv.now()
-  set_status(run, ('overwatch %s: starting %s'):format(watcher.name, command_line(watcher.argv)))
-  local process = spawn(run, watcher.argv, function(data)
-    if not is_running(run) then return end
-    printed.output, recent = printed.output .. data, (recent .. data):sub(-4000)
-    flush:start(QUIET_MS, 0, vim.schedule_wrap(function() flush_builds(run, printed) end))
-  end, function(result)
-    flush:stop()
-    if not is_running(run) then return end
-    run.process = nil
-    local report = M.read_report(watcher, printed.output)
-    if report then deliver(run, report) end
-    restart(run, started_at, ('exited with code %d'):format(result.code), recent)
-  end)
-  assert(process == nil or run.process == process, ('%s started a process spawn did not record'):format(watcher.name))
-  if process == nil then restart(run, started_at, 'could not start', '') end
-end
-
---- Once the full suite has run: the watch command, or the suite again after each save.
-local function keep_watching(run)
-  local watcher = run.watcher
-  if not is_running(run) then return end
-  assert(watcher.argv or watcher.baseline, ('%s has neither a watch command nor a suite to rerun'):format(watcher.name))
-  if watcher.argv then
-    watch(run)
-  elseif watcher.baseline then
-    rerun_on_save(run)
-  end
-  assert(watcher.argv or run.rerun ~= nil, ('%s reruns its suite on save but never registered how'):format(watcher.name))
-end
-
---- Runs one watcher: its full suite first, then its watch command, or its suite again after each save.
-local function begin(run)
-  local watcher = run.watcher
-  assert(is_running(run), ('%s began after stop ended it'):format(watcher.name))
-  assert(run.process == nil, ('%s began while its last process still runs'):format(watcher.name))
-  if watcher.baseline and #watcher.baseline > 0 then
-    set_status(run, ('overwatch %s: running the full suite with %s'):format(watcher.name, command_line(watcher.baseline)))
-    run_once(run, watcher.baseline, function() keep_watching(run) end)
-  else
-    keep_watching(run)
-  end
-end
-
---- Starts watching cwd (default: the current directory); does nothing when it has no watcher.
+--- Starts showing the checks of the project holding cwd (default: the current directory), with a check at once.
 function M.start(cwd)
+  assert(cwd == nil or type(cwd) == 'string', ('start was given directory %s'):format(vim.inspect(cwd)))
   M.stop()
-  state.cwd = cwd or vim.fn.getcwd()
-  local found = M.find_watchers(state.cwd)
-  for index, watcher in ipairs(found) do
-    state.runs[index] = { index = index, watcher = watcher, status = '', was_failing = false, quick_exits = 0, begin_again = begin }
-  end
-  assert(#state.runs == #found, ('%d runs for the %d watchers of %s'):format(#state.runs, #found, state.cwd))
-  for _, run in ipairs(state.runs) do
-    begin(run)
-  end
-  assert(vim.iter(state.runs):all(function(run) return run.status ~= '' end), ('a watcher of %s began without showing a status'):format(state.cwd))
+  state.cwd, state.saved_at = cwd or vim.fn.getcwd(), 0
+  local epoch = state.epoch
+  state.timer = vim.uv.new_timer()
+  state.timer:start(0, TICK_MS, vim.schedule_wrap(function() tick(epoch) end))
+  assert(state.link == nil and state.timer ~= nil, ('start for epoch %d kept the last daemon or set no timer'):format(epoch))
 end
 
---- Stops every watcher and clears its part of the status line.
+--- Stops showing the checks: replies still on their way are dropped, and the status line is cleared.
 function M.stop()
-  local runs = state.runs
-  state.runs = {}
-  for _, run in ipairs(runs) do
-    local process = run.process
-    if process then process:kill(15) end
+  state.epoch = state.epoch + 1
+  if state.timer then
+    state.timer:stop()
+    state.timer:close()
   end
-  assert(vim.tbl_isempty(state.runs), ('stop left %d runs'):format(#state.runs))
+  state.timer, state.reports, state.keys, state.error = nil, {}, {}, nil
+  state.link, state.connecting, state.connect_at, state.failures = nil, false, 0, 0
+  state.following, state.follow_at, state.generation, state.asking, state.saved_at = false, 0, 0, false, nil
+  assert(vim.tbl_isempty(state.reports), ('stop left %d reports'):format(vim.tbl_count(state.reports)))
   assert(M.status() == '', ('stop left the status %q'):format(M.status()))
   vim.cmd.redrawstatus()
 end
 
---- Called after a buffer is written; reruns each watcher that has no watch command of its own.
+--- Called after a buffer is written: the daemon is asked to check again once saves have gone quiet.
 function M.changed()
-  local reruns = 0
-  for _, run in ipairs(state.runs) do
-    if run.rerun then
-      run.rerun(QUIET_MS)
-      reruns = reruns + 1
-    end
-  end
-  assert(reruns <= #state.runs, ('%d reruns for %d runs'):format(reruns, #state.runs))
-  assert(reruns == 0 or state.cwd ~= nil, 'a watcher reruns with no project directory')
+  if state.timer == nil then return end
+  state.saved_at = vim.uv.now()
+  assert(state.saved_at >= 0, ('changed read the clock as %d'):format(state.saved_at))
+  assert(state.timer ~= nil, ('changed for epoch %d found no timer'):format(state.epoch))
 end
 
 return M

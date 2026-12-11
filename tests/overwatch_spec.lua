@@ -1,299 +1,142 @@
 -- nvim --headless -l tests/overwatch_spec.lua
+-- The Neovim client against a real overwatch daemon: what it shows, and how it asks.
 local root = vim.fn.fnamemodify(debug.getinfo(1, 'S').source:sub(2), ':p:h:h')
 vim.opt.rtp:prepend(root)
 package.path = root .. '/tests/?.lua;' .. package.path
 local overwatch = require('overwatch')
 local runner = require('runner')
-local fake = require('fake_editor')
+local daemon_project = require('daemon_project')
 local it = runner.it
-fake.install()
+
+daemon_project.listen()
 
 local function eq(actual, expected)
   if not vim.deep_equal(actual, expected) then error(('expected %s, got %s'):format(vim.inspect(expected), vim.inspect(actual)), 2) end
 end
 
-local zig, python = overwatch.WATCHERS[1], overwatch.WATCHERS[2]
-
-local PYTEST_FAILING = [[
-tests/test_add.py:9: AssertionError
-=========================== short test summary info ============================
-FAILED tests/test_add.py::test_add - assert 10 == 11
-========================= 1 failed, 2 passed in 0.03s ==========================
-]]
-
-it('javascript patterns become very magic vim patterns', function()
-  eq(overwatch.vim_regex([[\b(?:failed|errors?)\b]]), [[\v%(<|>)%(failed|errors?)%(<|>)]])
-  eq(overwatch.vim_regex('a<b>=c [^]<] .+?'), [[\va\<b\>\=c [^]<] .{-1,}]])
-end)
-
-it('the pytest summary line decides pass or fail', function()
-  local report = overwatch.read_report(python, PYTEST_FAILING)
-  eq(report.is_failed, true)
-  eq(overwatch.status_line(python, report), 'overwatch python ✗ 1 failed, 2 passed in 0.03s: tests/test_add.py::test_add')
-  eq(overwatch.read_report(python, '=== no tests ran in 0.00s ===').is_failed, false)
-  eq(overwatch.read_report(python, '=== 1 error in 0.05s ===').is_failed, true)
-  eq(overwatch.read_report(python, 'collected 3 items'), nil)
-end)
-
-it('the zig summary line decides pass or fail', function()
-  local report = overwatch.read_report(zig, 'Build Summary: 4/4 steps succeeded; 48/48 tests passed\n')
-  eq(overwatch.status_line(zig, report), 'overwatch zig ✓ 4/4 steps succeeded; 48/48 tests passed')
-  eq(overwatch.read_report(zig, 'Build Summary: 3/5 steps succeeded (1 failed)').is_failed, true)
-end)
-
---- Makes dir, a path from vim.fn.tempname, a project with override as its .overwatch.json, and returns it.
-local function project(dir, override)
-  vim.fn.mkdir(dir, 'p')
-  if override then vim.fn.writefile({ vim.json.encode(override) }, dir .. '/.overwatch.json') end
-  return dir
+--- Waits until the status line is expected.
+local function shows(expected)
+  daemon_project.until_true(function() return overwatch.status() == expected end,
+    function() return ('status %q, expected %q'):format(overwatch.status(), expected) end)
 end
 
-it('.overwatch.json can turn a marked project off', function()
-  local dir = project(vim.fn.tempname(), { enabled = false })
-  vim.fn.writefile({}, dir .. '/build.zig')
-  eq(overwatch.find_watchers(dir), {})
-end)
+-- A check of the project's own, with no watch command: it prints the file result, and fails on a nonzero count.
+local SH = { name = 'sh', baseline = { 'sh', '-c', 'cat result' }, summary = [[^ \d+ fail$]], failed = [[^[1-9]\d* fail$]],
+  watchers = { git = { enabled = false }, zanity = { enabled = false } } }
+-- The zig watcher and the zanity checker, as the integration contract runs them.
+local ZIG_ZANITY = { baseline = { 'zig', 'full' }, settle = 0.05, watchers = { git = { enabled = false }, zanity = { settle = 0.05 } } }
 
-it('watchers settings configure an entry by name, and one turned off gives way to the next', function()
-  local dir = project(vim.fn.tempname(), { watchers = {
-    vitest = { enabled = false },
-    rust = { baseline = { 'cargo', 'test', '--lib' }, env = { RUST_BACKTRACE = '1' } },
-  } })
-  vim.fn.writefile({}, dir .. '/Cargo.toml')
-  vim.fn.writefile({}, dir .. '/bun.lock')
-  vim.fn.mkdir(dir .. '/node_modules/.bin', 'p')
-  vim.fn.writefile({}, dir .. '/node_modules/.bin/vitest')
-  local found = {}
-  for _, watcher in ipairs(overwatch.find_watchers(dir)) do found[watcher.name] = watcher end
-  local names = vim.tbl_keys(found)
-  table.sort(names)
-  eq(names, { 'bun', 'rust' })
-  eq(found.rust.baseline, { 'cargo', 'test', '--lib' })
-  eq(found.rust.env, { RUST_BACKTRACE = '1' })
-end)
-
-it('a project with no marker and no command has no watcher', function()
-  eq(overwatch.find_watchers(project(vim.fn.tempname(), { summary = 'x', failed = 'y' })), {})
-  eq(overwatch.find_watchers(project(vim.fn.tempname())), {})
-end)
-
-local function named(name, marker)
-  for _, watcher in ipairs(overwatch.WATCHERS) do
-    if watcher.name == name and (marker == nil or watcher.marker == marker) then return watcher end
-  end
+--- Runs body with the client started on a new project, then stops both, whether body passed or not.
+local function with_project(override, body, is_git)
+  daemon_project.notices = {}
+  local project = daemon_project.new(override, is_git)
+  local ok, err = pcall(body, project)
+  overwatch.stop()
+  project:remove()
+  assert(ok, err)
 end
 
-it('each language reads its runner’s report and names what failed', function()
-  local function read(watcher, output, code)
-    local report = overwatch.read_report(watcher, output, code)
-    return { overwatch.status_line(watcher, report), report.failures }
-  end
-  eq(read(python, PYTEST_FAILING), { 'overwatch python ✗ 1 failed, 2 passed in 0.03s: tests/test_add.py::test_add', { 'tests/test_add.py::test_add' } })
-  eq(read(named('vitest'), ' FAIL  calc.test.js > adds\n Test Files  1 failed (1)\n FAIL  Tests failed. Watching for file changes...'),
-    { 'overwatch vitest ✗ 1 failed (1): calc.test.js > adds', { 'calc.test.js > adds' } })
-  eq(read(named('jest'), 'FAIL ./calc.test.js\n  ● adds\nTest Suites: 1 failed, 1 total'),
-    { 'overwatch jest ✗ 1 failed, 1 total: ./calc.test.js +1 more', { './calc.test.js', 'adds' } })
-  eq(read(named('bun'), '(fail) adds [0.53ms]\n\n 1 pass\n 1 fail\n'), { 'overwatch bun ✗ 1 fail: adds', { 'adds' } })
-  local deno = 'adds \27[0m\27[38;5;245m=> ./calc_test.ts:1:6\27[0m\n\27[0m\27[31mFAILED\27[0m | 1 passed | 1 failed (2ms)\n'
-    .. '\27[0m\27[38;5;12mWatcher\27[0m Test failed. Restarting on file change...'
-  eq(read(named('deno'), deno), { 'overwatch deno ✗ 1 passed | 1 failed (2ms): adds => ./calc_test.ts:1:6', { 'adds => ./calc_test.ts:1:6' } })
-  eq(read(named('go', 'go.mod'), '=== FAIL: . TestAdd (0.00s)\n\nDONE 2 tests, 1 failure in 0.184s'),
-    { 'overwatch go ✗ 2 tests, 1 failure in 0.184s: . TestAdd', { '. TestAdd' } })
-  local go = vim.iter(overwatch.WATCHERS):find(function(watcher) return watcher.name == 'go' and watcher.requires == nil end)
-  eq(overwatch.read_report(go, '--- FAIL: TestAdd (0.00s)\nFAIL'), nil)
-  eq(read(go, '--- FAIL: TestAdd (0.00s)\nFAIL', 1), { 'overwatch go ✗ 1 failed: TestAdd', { 'TestAdd' } })
-  eq(read(go, './calc_test.go:5:1: expected declaration, found syntax', 1)[2], { './calc_test.go:5:1: expected declaration, found syntax' })
-  eq(read(named('rust'), 'test tests::adds ... FAILED\ntest result: FAILED.', 101), { 'overwatch rust ✗ 1 failed: tests::adds', { 'tests::adds' } })
-  eq(read(named('rust'), 'test result: ok.', 0), { 'overwatch rust ✓ passed', {} })
-  local swift = '✘ Test adds() failed after 0.001 seconds with 1 issue.\n✘ Test "Adds negatives" failed after 0.001 seconds with 1 issue.\n'
-    .. "Test Case '-[CalcTests.CalcTests testAdd]' failed (0.002 seconds).\n✘ Test run with 3 tests in 1 suite failed after 0.003 seconds with 3 issues."
-  eq(read(named('swift'), swift, 1), { 'overwatch swift ✗ 3 failed: adds() +2 more', { 'adds()', '"Adds negatives"', '-[CalcTests.CalcTests testAdd]' } })
-  eq(read(named('swift'), "/p/Sources/Calc/Calc.swift:1:50: \27[1;31merror: \27[1;39mcannot convert value of type 'String' to expected argument type 'Int'\27[0;0m", 1)[2],
-    { "/p/Sources/Calc/Calc.swift:1:50: error: cannot convert value of type 'String' to expected argument type 'Int'" })
-  eq(read(named('swift'), 'Smoke/Smoke.swift:18: Precondition failed: lost records\nSmoke/Smoke.swift:38: Fatal error: Fixture must use 16 kHz', 133)[2],
-    { 'Smoke/Smoke.swift:18: Precondition failed: lost records', 'Smoke/Smoke.swift:38: Fatal error: Fixture must use 16 kHz' })
+it('a failing check shows in the status line, fills the quickfix list and is told', function()
+  with_project(SH, function(project)
+    project:file('result', 'result:3: adds broke\n 1 pass\n 1 fail\n')
+    overwatch.start(project.dir)
+    shows('overwatch sh ✗ 1 fail')
+    local qf = vim.fn.getqflist()
+    eq({ qf[1].lnum, qf[1].text }, { 3, ' adds broke' })
+    eq(vim.fn.getqflist({ title = 1 }).title, 'overwatch sh')
+    eq(#daemon_project.told('overwatch sh: '), 1)
+  end)
 end)
 
-it('a failure is named by every group its pattern matched, joined by a space', function()
-  local watcher = { name = 'lint', argv = { 'lint' }, summary = '^lint: .*$', failed = '[1-9] findings?', failure = '^(\\S+):\\d+ \\[(\\S+)\\]' }
-  local report = overwatch.read_report(watcher, 'calc.py:4 [unused] x is never read\nlint: 1 finding\n')
-  eq(report.failures, { 'calc.py unused' })
+it('a save asks the daemon to check again, and green again empties overwatch\'s list', function()
+  with_project(SH, function(project)
+    project:file('result', 'result:3: adds broke\n 1 fail\n')
+    overwatch.start(project.dir)
+    shows('overwatch sh ✗ 1 fail')
+    project:file('result', ' 2 pass\n 0 fail\n')
+    overwatch.changed()
+    shows('overwatch sh ✓ 0 fail')
+    eq(#vim.fn.getqflist(), 0)
+    eq(#daemon_project.told('green again'), 1)
+  end)
 end)
 
-it('every language in a polyglot project gets its own watcher', function()
-  local dir = project(vim.fn.tempname())
-  for _, marker in ipairs({ 'go.mod', 'Cargo.toml', 'deno.json' }) do vim.fn.writefile({}, dir .. '/' .. marker) end
-  local names = vim.tbl_map(function(watcher) return watcher.name end, overwatch.find_watchers(dir))
-  eq(names, { 'deno', 'go', 'rust' })
+it('two checks failing at once share the quickfix list, and one back to green leaves it', function()
+  with_project(ZIG_ZANITY, function(project)
+    project:set({ 'a' }, { 'w' })
+    overwatch.start(project.dir)
+    daemon_project.until_true(function() return vim.fn.getqflist({ title = 1 }).title == 'overwatch zig, zanity' end,
+      function() return ('quickfix title %q'):format(vim.fn.getqflist({ title = 1 }).title) end)
+    project:set({ 'a' }, {})
+    overwatch.changed()
+    daemon_project.until_true(function() return vim.fn.getqflist({ title = 1 }).title == 'overwatch zig' end,
+      function() return ('quickfix title %q'):format(vim.fn.getqflist({ title = 1 }).title) end)
+  end)
 end)
 
-it('a language the root lacks is watched in each sub-project that has it', function()
-  local dir = project(vim.fn.tempname())
-  for _, path in ipairs({ 'services/api/go.mod', 'tools/Cargo.toml', 'tools/nested/Cargo.toml', 'node_modules/pad/go.mod', '.git/x/go.mod' }) do
-    vim.fn.mkdir(dir .. '/' .. vim.fs.dirname(path), 'p')
-    vim.fn.writefile({}, dir .. '/' .. path)
-  end
-  local found = vim.tbl_map(function(watcher) return { watcher.name, watcher.dir } end, overwatch.find_watchers(dir))
-  eq(found, { { 'go services/api', 'services/api' }, { 'rust tools', 'tools' } })
-  vim.fn.writefile({}, dir .. '/go.mod')
-  eq(vim.tbl_map(function(watcher) return watcher.name end, overwatch.find_watchers(dir)), { 'go', 'rust tools' })
+it('a list that is not overwatch\'s is left alone while the checks pass', function()
+  with_project(SH, function(project)
+    project:file('result', ' 0 fail\n')
+    vim.fn.setqflist({}, 'r', { title = 'user list', items = { { text = 'keep this' } } })
+    overwatch.start(project.dir)
+    shows('overwatch sh ✓ 0 fail')
+    eq(vim.fn.getqflist({ title = 1 }).title, 'user list')
+  end)
 end)
 
-it('a JS project runs the test runner it has installed, ahead of bun', function()
-  local dir = project(vim.fn.tempname())
-  vim.fn.mkdir(dir .. '/node_modules/.bin', 'p')
-  vim.fn.writefile({}, dir .. '/bun.lock')
-  eq(vim.tbl_map(function(watcher) return watcher.name end, overwatch.find_watchers(dir)), { 'bun' })
-  vim.fn.writefile({}, dir .. '/node_modules/.bin/vitest')
-  eq(vim.tbl_map(function(watcher) return watcher.name end, overwatch.find_watchers(dir)), { 'vitest' })
+it('a directory outside git shows nothing and starts no daemon', function()
+  with_project(SH, function(project)
+    overwatch.start(project.dir)
+    daemon_project.until_true(function() return overwatch.info().outside end, function() return vim.inspect(overwatch.info()) end)
+    eq(overwatch.status(), '')
+    eq(daemon_project.notices, {})
+    eq(project:daemon_pid(), nil)
+  end, false)
 end)
 
---- Starts watching dir with only the system's own tools on PATH, so a tool installed here, such as gotestsum, does
---- not choose another watcher than the spec expects.
-local function start(dir)
-  local path = vim.env.PATH
-  vim.env.PATH = '/usr/bin:/bin'
-  overwatch.start(dir)
-  vim.env.PATH = path
-end
-
---- What the child the fake editor started for program prints, followed by its exit with code.
-local function run_to_end(program, output, code)
-  local child = fake.children[program]
-  assert(child ~= nil, ('%s was never started; start the watcher that runs it first'):format(program))
-  child.output(nil, output)
-  child.exit({ code = code })
-end
-
-it('each watcher in a polyglot project shows in the status line', function()
-  fake.reset()
-  local dir = project(vim.fn.tempname())
-  vim.fn.writefile({}, dir .. '/Cargo.toml')
-  vim.fn.writefile({}, dir .. '/go.mod')
-  start(dir)
-  run_to_end('go', '--- FAIL: TestAdd (0.00s)\n', 1)
-  run_to_end('cargo', 'test result: ok.\n', 0)
-  eq(overwatch.status(), 'overwatch go ✗ 1 failed: TestAdd · overwatch rust ✓ passed')
-  overwatch.stop()
-  eq(overwatch.status(), '')
+it('a check that gives no summary says why, once', function()
+  with_project(SH, function(project)
+    project:file('result', 'error: Failed to parse uv.lock\n')
+    overwatch.start(project.dir)
+    daemon_project.until_true(function() return vim.startswith(overwatch.status(), 'overwatch error: ') end,
+      function() return ('status %q'):format(overwatch.status()) end)
+    local checks = overwatch.info().checks
+    overwatch.changed()
+    daemon_project.until_true(function() return overwatch.info().checks > checks end, function() return vim.inspect(overwatch.info()) end)
+    eq(#daemon_project.told('uv.lock'), 1)
+  end)
 end)
 
-it('a project with no watch command reruns its suite after each save', function()
-  fake.reset()
-  local dir = project(vim.fn.tempname(), { name = 'sh', baseline = { 'sh', '-c', 'cat result' }, summary = [[^ \d+ fail$]], failed = [[^[1-9]\d* fail$]] })
-  overwatch.start(dir)
-  run_to_end('sh', ' 2 pass\n 0 fail\n', 0)
-  eq(overwatch.status(), 'overwatch sh ✓ 0 fail')
-  overwatch.changed()
-  fake.flush()
-  eq(fake.starts.sh, 2)
-  run_to_end('sh', 'result:3: adds broke\n 1 pass\n 1 fail\n', 0)
-  eq(overwatch.status(), 'overwatch sh ✗ 1 fail')
-  local qf = vim.fn.getqflist()
-  eq(qf[1].lnum, 3)
-  eq(qf[1].text, ' adds broke')
-  overwatch.stop()
-  eq(overwatch.status(), '')
+it('a daemon that stopped is started again on the next save', function()
+  with_project(SH, function(project)
+    project:file('result', ' 1 fail\n')
+    overwatch.start(project.dir)
+    shows('overwatch sh ✗ 1 fail')
+    project:stop_daemon()
+    project:file('result', ' 0 fail\n')
+    overwatch.changed()
+    shows('overwatch sh ✓ 0 fail')
+    eq(project:daemon_pid() ~= nil, true)
+  end)
 end)
 
-it('a command that gives no summary shows what it printed', function()
-  fake.reset()
-  local dir = project(vim.fn.tempname(), { name = 'sh', baseline = { 'sh', '-c', 'echo error: Failed to parse uv.lock' }, summary = 'x', failed = 'y' })
-  overwatch.start(dir)
-  run_to_end('sh', 'error: Failed to parse uv.lock\n', 0)
-  eq(overwatch.status(), 'overwatch sh: sh -c echo error: Failed to parse uv.lock gave no summary')
-  eq(fake.notices[1]:find('error: Failed to parse uv.lock', 1, true) ~= nil, true)
-  overwatch.stop()
+it('stop clears the status, and a reply still on its way changes nothing', function()
+  -- The check marks that it started, then takes a second, so the save's check is still running when the editor stops.
+  local slow = vim.tbl_extend('force', SH, { baseline = { 'sh', '-c', 'touch started; sleep 1; cat result' } })
+  with_project(slow, function(project)
+    project:file('result', ' 1 fail\n')
+    overwatch.start(project.dir)
+    shows('overwatch sh ✗ 1 fail')
+    project:remove_file('started')
+    project:file('result', ' 0 fail\n')
+    overwatch.changed()
+    daemon_project.until_true(function() return vim.fn.filereadable(project.dir .. '/started') == 1 end, function() return 'the save\'s check never started' end)
+    overwatch.stop()
+    local count, dropped = #daemon_project.notices, overwatch.info().dropped
+    daemon_project.until_true(function() return overwatch.info().dropped > dropped end, function() return vim.inspect(overwatch.info()) end)
+    eq(overwatch.status(), '')
+    eq(#daemon_project.notices, count)
+  end)
 end)
 
-it('a command that gives no summary and exits nonzero fails', function()
-  fake.reset()
-  local dir = project(vim.fn.tempname(), { name = 'sh', baseline = { 'sh', '-c', 'echo x.py:4: error: Failed to parse uv.lock; exit 2' }, summary = '^SUMMARY$', failed = 'y' })
-  overwatch.start(dir)
-  run_to_end('sh', 'x.py:4: error: Failed to parse uv.lock\n', 2)
-  eq(overwatch.status(), 'overwatch sh ✗ exited with code 2')
-  eq(vim.fn.getqflist()[1].lnum, 4)
-  overwatch.stop()
-end)
-
-it('two languages failing at once share the quickfix list, and one back to green leaves it', function()
-  fake.reset()
-  local dir = project(vim.fn.tempname())
-  vim.fn.writefile({}, dir .. '/Cargo.toml')
-  vim.fn.writefile({}, dir .. '/go.mod')
-  local function files()
-    local names = {}
-    for _, item in ipairs(vim.fn.getqflist()) do
-      if item.valid == 1 then names[#names + 1] = vim.fn.fnamemodify(vim.fn.bufname(item.bufnr), ':t') end
-    end
-    table.sort(names)
-    return names
-  end
-  local go_failing = 'calc_test.go:3: Add(3, 7) = 10\n--- FAIL: TestAdd (0.00s)\n'
-  start(dir)
-  run_to_end('go', go_failing, 1)
-  run_to_end('cargo', 'src/lib.rs:4:5: assertion failed\ntest tests::adds ... FAILED\n', 101)
-  eq(files(), { 'calc_test.go', 'lib.rs' })
-  eq(vim.fn.getqflist({ title = 1 }).title, 'overwatch go, rust')
-  overwatch.changed()
-  fake.flush()
-  run_to_end('go', go_failing, 1)
-  run_to_end('cargo', 'test result: ok.\n', 0)
-  eq(files(), { 'calc_test.go' })
-  overwatch.stop()
-end)
-
-it('a watcher that keeps exiting backs off, then is left stopped', function()
-  fake.reset()
-  local dir = project(vim.fn.tempname(), { name = 'sh', argv = { 'sh', '-c', 'exit 1' }, baseline = {}, summary = '^SUMMARY$', failed = 'y' })
-  overwatch.start(dir)
-  for _ = 1, 3 do
-    fake.children.sh.exit({ code = 1 })
-    fake.flush()
-  end
-  eq(overwatch.status(), 'overwatch sh: sh -c exit 1 exited with code 1 3 times in a row; :OverwatchStart to retry')
-  eq(fake.starts.sh, 3)
-  local waits = vim.tbl_map(function(text) return text:match('restarting (.*)$') end, vim.list_slice(fake.notices, 1, 2))
-  eq(waits, { 'in 30s', 'in 60s' })
-  overwatch.stop()
-end)
-
-it('a watcher that ran a while is restarted at once, every time', function()
-  fake.reset()
-  local dir = project(vim.fn.tempname(), { name = 'sh', argv = { 'sh', '-c', 'exec sleep 60' }, baseline = {}, summary = '^SUMMARY$', failed = 'y' })
-  overwatch.start(dir)
-  for _ = 1, 3 do
-    fake.now = fake.now + overwatch.RETRY_MS
-    fake.children.sh.exit({ code = 0 })
-    fake.flush()
-  end
-  eq(fake.starts.sh, 4)
-  eq(vim.tbl_map(function(text) return text:match('restarting (.*)$') end, fake.notices), { 'now', 'now', 'now' })
-  eq(overwatch.status(), 'overwatch sh: starting sh -c exec sleep 60')
-  overwatch.stop()
-end)
-
-it('a save made while the suite reruns stops that run and starts another', function()
-  fake.reset()
-  local dir = project(vim.fn.tempname(), { name = 'sh', baseline = { 'sh', '-c', 'cat result' }, summary = '^result: .*$', failed = 'FAILED' })
-  overwatch.start(dir)
-  run_to_end('sh', 'result: ok\n', 0)
-  eq(overwatch.status(), 'overwatch sh ✓ result: ok')
-  overwatch.changed()
-  fake.flush()
-  local stale = fake.children.sh
-  stale.output(nil, 'result: FAILED stale\n')
-  overwatch.changed()
-  fake.flush()
-  eq(stale.killed, 15)
-  stale.exit({ code = 0, signal = 15 })
-  fake.flush()
-  eq(fake.starts.sh, 3)
-  run_to_end('sh', 'result: FAILED latest\n', 0)
-  eq(overwatch.status(), 'overwatch sh ✗ result: FAILED latest')
-  eq(vim.tbl_filter(function(text) return text:find('stale', 1, true) ~= nil end, fake.notices), {})
-  overwatch.stop()
-end)
-
-fake.restore()
-runner.finish("Neovim specs")
+runner.finish('overwatch specs')

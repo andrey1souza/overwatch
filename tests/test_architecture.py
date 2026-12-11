@@ -31,6 +31,10 @@ CLAUDE_CALLS = {"clock.after", "clock.sleep", "http.fetch", "plugin.root", "proc
                 "session.cwd", "session.id", "ui.status", "ui.toast"}
 # A Python script the Claude Code plugin names in the plugin's engine directory.
 ENGINE_SCRIPT = re.compile(r"/engine/([\w-]+\.py)")
+# A file the engine reads to find a project's watchers, which only the daemon may read.
+ENGINE_FILES = re.compile(r"watchers\.json|\.overwatch\.json")
+# How the Neovim plugin starts a process, which it does only to ask daemon.py connect where the daemon answers.
+NVIM_PROCESS = re.compile(r"\bvim\.system\b|\bvim\.fn\.(?:jobstart|system)\b|\bvim\.uv\.spawn\b|\bio\.popen\b")
 # How much longer than a bare Python start a Codex hook may take to answer an event its warm daemon answers at once.
 # Measured on an M-series Mac: Python starts in 15ms and the hook answers in 35ms, against 90ms when the hook loaded
 # the engine itself.
@@ -104,6 +108,15 @@ class ArchitectureTests(unittest.TestCase):
         self.assertLessEqual(calls, CLAUDE_CALLS)
         self.assertIn("http.fetch", calls)
         self.assertEqual({script for module in modules for script in ENGINE_SCRIPT.findall(source(module))}, {"daemon.py"})
+
+    def test_the_neovim_plugin_reaches_only_its_daemon(self) -> None:
+        modules = sorted(path.relative_to(paths.ROOT).as_posix() for path in (paths.ROOT / "lua").rglob("*.lua"))
+        self.assertEqual(modules, ["lua/overwatch/init.lua"])
+        plugin = source("lua/overwatch/init.lua")
+        self.assertEqual(set(ENGINE_SCRIPT.findall(plugin)), {"daemon.py"})
+        self.assertEqual(len(NVIM_PROCESS.findall(plugin)), 1)
+        self.assertIn("new_pipe", plugin)
+        self.assertIsNone(ENGINE_FILES.search(plugin))
 
     def test_the_codex_hook_loads_only_the_client_of_the_daemon(self) -> None:
         self.assertEqual(imported("integrations/codex.py") - {"__future__", "sys", "os"}, {"client"})
