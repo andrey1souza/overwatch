@@ -128,7 +128,7 @@ local function start_clock(run, on_timeout)
   assert(run.is_timing, ('%s started its clock and is not timing'):format(run.watcher.name))
 end
 
---- Stops the run's clock, and forgets a change that was waiting for work to show its run began.
+--- Stops the run's clock.
 local function stop_clock(run)
   assert(run.clock ~= nil, ('%s has no clock to stop'):format(run.watcher.name))
   run.clock:stop()
@@ -136,8 +136,8 @@ local function stop_clock(run)
   assert(not run.is_timing, ('%s is still timing after its clock stopped'):format(run.watcher.name))
 end
 
---- Starts the clock when the watch command's work shows a run began: the first work with no clock running, or the
---- first after a change has gone quiet. A change nobody told the plugin of shows as work alone.
+--- Starts the clock when the watch command's work shows a run began: the first work with no clock running. A save
+--- during a run leaves the clock running. A change nobody told the plugin of shows as work alone.
 local function work_seen(run)
   assert(run.time_out ~= nil, ('%s saw work with no watch command running'):format(run.watcher.name))
   if not run.is_timing then
