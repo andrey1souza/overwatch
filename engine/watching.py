@@ -13,7 +13,7 @@ import threading
 from discovery import Watcher, subproject
 from reading import command_line, last_build, read_report
 from records import Report
-from running import terminate
+from running import terminate, unmatched
 
 READ_CHUNK = 65_536
 
@@ -32,6 +32,8 @@ class Watching:
         self.generation = 0
         # Why the watcher's command could not start, which a client is told as the direct run tells it; None once one runs.
         self.failure: str | None = None
+        # Why the watcher's command exited with no report, said as the direct run says it; None while it runs or reported.
+        self.unreported: str | None = None
         self.thread: threading.Thread | None = None
         self.lock = threading.Lock()
         assert self.cwd.is_dir(), f"{watcher['name']} runs in {self.cwd}, which is not a directory"
@@ -59,6 +61,7 @@ class Watching:
         with self.lock:
             self.report = None
             self.failure = None
+            self.unreported = None
         self.thread = threading.Thread(target=self.run if first else lambda: self.follow(list(argv)), daemon=True)
         self.thread.start()
 
@@ -69,6 +72,14 @@ class Watching:
             failure = self.failure
         assert failure is None or failure.startswith("could not start "), f"{self.watcher['name']} failed to start with {failure!r}; set it only in follow, from could not start and the command"
         return failure
+
+    def gave_no_report(self) -> str | None:
+        """Why the watcher's command exited without a report, as the direct run says it; None when it reported or runs."""
+        assert self.lock is not None, f"{self.watcher['name']} has no lock; build it with Watching()"
+        with self.lock:
+            unreported, report = self.unreported, self.report
+        assert unreported is None or report is None, f"{self.watcher['name']} reported {report} yet says it gave none"
+        return unreported
 
     def is_running(self) -> bool:
         """Whether the watcher's commands still run, so it still watches the files."""
@@ -113,6 +124,9 @@ class Watching:
         ended = read_report(self.watcher, output, None if reported else code)
         if ended is not None:
             self.publish(ended)
+        elif not reported:
+            with self.lock:
+                self.unreported = unmatched(self.watcher, argv, output)
         assert process.returncode is not None, f"{argv[0]} has no exit code after wait"
 
     def publish(self, report: Report) -> None:

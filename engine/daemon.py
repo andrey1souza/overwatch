@@ -242,7 +242,7 @@ class Daemon:
             if restart and not each.is_running():
                 each.start()
         timed_out = self.wait_until_settled(watchings, asked)
-        failures = [failure for failure in (each.cannot_start() for each in watchings) if failure is not None]
+        failures = [failure for failure in (each.cannot_start() or each.gave_no_report() for each in watchings) if failure is not None]
         if failures:
             raise ConfigurationError("; ".join(failures))
         reports = self.latest_reports(watchings, timed_out)
@@ -272,7 +272,7 @@ class Daemon:
                 activity = each.activity()
                 if activity != seen[index]:
                     seen[index], inactive_since[index] = activity, now
-                if now - inactive_since[index] >= settles[index] and each.latest() is not None or each.cannot_start() is not None:
+                if now - inactive_since[index] >= settles[index] and each.latest() is not None or each.cannot_start() is not None or each.gave_no_report() is not None:
                     settled.add(index)
                 elif now - asked >= seconds_of(each.watcher, "timeout", COMMAND_TIMEOUT):
                     timed_out.add(index)

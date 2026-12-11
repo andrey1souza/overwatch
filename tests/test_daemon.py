@@ -214,6 +214,15 @@ class DaemonTests(unittest.TestCase):
         self.will_report("PASS")
         self.assertEqual(self.settled(), ["RESULT: PASS"])
 
+    def test_settled_says_why_a_watch_command_that_exited_with_no_build_gave_no_report(self) -> None:
+        self.watch_with("""
+            print("starting", flush=True)
+            """)
+        self.override(timeout=60)
+        self.serving(idle=10)
+        reply = daemon.ask(self.project, self.data, {"op": "settled"})
+        self.assertIn("gave no matching summary", reply.get("error", ""))
+
     def event(self, name: str, cwd: Path | None = None) -> dict[str, object]:
         """A hook event of this name from session s1 in cwd, the project unless given, as a host sends it."""
         event = {"hook_event_name": name, "session_id": "s1", "cwd": str(cwd or self.project)}

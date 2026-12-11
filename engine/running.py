@@ -129,6 +129,17 @@ def _read_until_report(process: subprocess.Popen[bytes], summary: re.Pattern[str
     return chunks, reported, exited
 
 
+def unmatched(watcher: Watcher, argv: list[str], output: str) -> str:
+    """Why argv, the watcher's command, gave no report: its output, the last of which is shown, has no line its
+    summary pattern matches."""
+    assert argv, f"{watcher['name']} gave no report from an empty command; name the command that ran"
+    tail = output.strip()[-2_000:]
+    detail = f"\n\n{tail}" if tail else ""
+    message = f"{command_line(argv)} gave no matching summary; make the summary pattern for {watcher['name']} in .overwatch.json match its output{detail}"
+    assert message.endswith(detail), f"the message for {watcher['name']} lost its output"
+    return message
+
+
 def _run_check(cwd: Path, watcher: Watcher) -> Report | None:
     """Runs one watcher's command and reads its report, or None when it has no command. Private: run_checks calls it
     for each watcher find_watchers returned, after apply_override checked what it took from .overwatch.json."""
@@ -142,9 +153,7 @@ def _run_check(cwd: Path, watcher: Watcher) -> Report | None:
         return timed_out_report(watcher, command_line(argv), timed_out)
     report = read_report(watcher, output, code)
     if report is None:
-        tail = output.strip()[-2_000:]
-        detail = f"\n\n{tail}" if tail else ""
-        raise ConfigurationError(f"{command_line(argv)} gave no matching summary; make the summary pattern for {watcher['name']} in .overwatch.json match its output{detail}")
+        raise ConfigurationError(unmatched(watcher, argv, output))
     assert report.name == watcher["name"], f"{watcher['name']} reported as {report.name}; name the report after its watcher"
     assert report.command == command_line(argv), f"{watcher['name']} reported {report.command} but ran {command_line(argv)}"
     return report
