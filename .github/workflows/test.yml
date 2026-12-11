@@ -101,5 +101,6 @@ jobs:
       - name: Test the Neovim plugin
         run: |
           nvim --headless -l tests/overwatch_spec.lua
+          nvim --headless -l tests/configuration_spec.lua
           nvim --headless -l tests/model_spec.lua
           nvim --headless -l tests/integration_contract_spec.lua

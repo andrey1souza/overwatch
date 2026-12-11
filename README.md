@@ -134,7 +134,7 @@ It starts the clock of a watch command at its start, and again when a process be
 A save during a run does not restart its clock.
 An entry turned off gives way to the next of its language, so turning off `vitest` runs `jest` or `bun` when the project has one.
 The top-level fields above apply after these.
-Codex, OpenCode, and Pi refuse a setting of the wrong type, or a field it does not take, and name it.
+Codex, OpenCode, Pi, and Neovim refuse a setting of the wrong type, or a field it does not take, and name it.
 
 ```json
 {
@@ -359,6 +359,7 @@ node --test tests/test_model_integrations.mjs  # native integration callbacks wi
 node --test tests/test_integration_contract.mjs  # scoped guards, contention, delivery, and lifecycle
 node --test tests/test_agents.mjs  # pi, opencode and codex against a scripted model; npm install --no-save @copilotkit/aimock first
 nvim --headless -l tests/overwatch_spec.lua
+nvim --headless -l tests/configuration_spec.lua
 nvim --headless -l tests/model_spec.lua  # model-derived stream replays
 nvim --headless -l tests/integration_contract_spec.lua  # editor host contract
 claude plugin validate .

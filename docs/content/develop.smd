@@ -40,6 +40,7 @@ node --test tests/test_model_integrations.mjs  # native integration callbacks wi
 node --test tests/test_integration_contract.mjs  # scoped guards, contention, delivery, and lifecycle
 node --test tests/test_agents.mjs  # pi, opencode and codex against a scripted model; npm install --no-save @copilotkit/aimock first
 nvim --headless -l tests/overwatch_spec.lua
+nvim --headless -l tests/configuration_spec.lua
 nvim --headless -l tests/model_spec.lua  # model-derived stream replays
 nvim --headless -l tests/integration_contract_spec.lua  # editor host contract
 claude plugin validate .
