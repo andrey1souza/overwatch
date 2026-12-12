@@ -3,5 +3,10 @@ __pycache__/
 *.py[cod]
 node_modules/
 
-# Codex hooks for tools of one machine, which name its paths.
-.codex/hooks.json
+# Each developer's own agent and tool configuration, which names their machine's paths. The plugin
+# manifests in .claude-plugin/, .codex-plugin/ and .agents/ are overwatch's own and stay tracked.
+.claude/
+.codex/
+.opencode/
+.pi/
+.hdr/
