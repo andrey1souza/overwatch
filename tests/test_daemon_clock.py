@@ -5,9 +5,11 @@ import json
 import shutil
 import subprocess
 import sys
+import os
 import tempfile
 import textwrap
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -16,7 +18,7 @@ import client
 import daemon
 from daemons import eventually, pause, timed
 from running import TimedOut, timed_out_report
-from watching import Watching, is_work
+from watching import Watching, cpu_clock, is_work
 
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so daemon imports by name"
 
@@ -50,6 +52,36 @@ COMPILE_THEN_PASS = """
     """
 SECOND_TIMEOUT_BY = 5.6
 PAST_TIMEOUT = 2.5
+PAST_SAMPLE = 1.0
+LINUX = os.path.exists("/proc/self/stat")
+CPU_TOLERANCE = 0.5
+STUB_SETTLE = 0.2
+STUB_TIMEOUT = 1.0
+STUB_LATE_CHECKS = 200
+
+
+class LateWatcher:
+    """A watcher that keeps working and publishes its timeout only after many looks, as one whose clock started late."""
+
+    def __init__(self) -> None:
+        self.watcher = {"name": "late", "timeout": STUB_TIMEOUT, "settle": STUB_SETTLE}
+        self.looks = 0
+
+    def activity(self) -> tuple[int, str]:
+        self.looks += 1
+        return self.looks, ""
+
+    def latest(self) -> str:
+        return "report"
+
+    def has_timed_out(self) -> bool:
+        return self.looks >= STUB_LATE_CHECKS
+
+    def cannot_start(self) -> None:
+        return None
+
+    def gave_no_report(self) -> None:
+        return None
 
 
 class DaemonClockTests(unittest.TestCase):
@@ -91,6 +123,21 @@ class DaemonClockTests(unittest.TestCase):
         """Lets the watch command that waits for path exit."""
         path.touch()
         assert path.is_file(), f"{path} was not made"
+
+    def without_ps(self) -> None:
+        """Leaves ps off the PATH until the test ends, as a minimal image does."""
+        before = os.environ["PATH"]
+        os.environ["PATH"] = ""
+        self.addCleanup(os.environ.__setitem__, "PATH", before)
+        assert os.environ["PATH"] == "", "the PATH was not emptied"
+
+    def wait_for(self, watcher: LateWatcher) -> None:
+        """Waits as a client's request does, from now, until watcher settles or the wait's bound passes."""
+        daemon.Daemon(self.project, self.data).wait_until_settled([watcher], time.monotonic())
+
+    def process_seconds(self) -> float:
+        """The CPU time this process has used, as Python counts it."""
+        return time.process_time()
 
     def change_unwatched_file(self) -> None:
         """Changes a file the watch command does not read."""
@@ -161,6 +208,30 @@ class DaemonClockTests(unittest.TestCase):
         pause(1.0)
         reply = daemon.ask(self.project, self.data, {"op": "changed", "since": 0, "wait": daemon.FOLLOW_SECONDS})
         self.assertEqual(([report["summary"] for report in reply["reports"]], reply["generation"]), (["timed out after 1s"], 1))
+
+    def test_a_sampler_that_fails_makes_every_request_say_so(self) -> None:
+        self.watching(PASS_THEN_IDLE, timeout=60)
+        self.without_ps()
+        self.serving()
+        pause(PAST_SAMPLE)
+        for request in ({"op": "latest"}, {"op": "settled"}, {"op": "changed", "since": 0, "wait": 0.5}, {"op": "check"},
+                        {"op": "event", "event": {}}, {"op": "follow", "event": {}, "since": 0, "wait": 0.5}, {"op": "other"}):
+            with self.subTest(request=request):
+                self.assertRegex(daemon.ask(self.project, self.data, request)["error"], r"^the daemon stopped timing checks: .*ps")
+
+    def test_a_watcher_whose_timeout_comes_after_the_longest_timeout_does_not_break_the_wait(self) -> None:
+        late = LateWatcher()
+        self.wait_for(late)
+        self.assertGreater(late.looks, 0)
+
+    def test_ps_time_is_kept_when_proc_has_no_such_process(self) -> None:
+        self.assertEqual(cpu_clock("999999999", "00:00:07"), "00:00:07")
+
+    @unittest.skipUnless(LINUX, "only Linux has /proc/<pid>/stat")
+    def test_cpu_time_is_read_from_proc_to_the_tick(self) -> None:
+        clock = cpu_clock(str(os.getpid()), "00:00:00")
+        self.assertRegex(clock, r"^\d+\.\d\d$")
+        self.assertLess(abs(float(clock) - self.process_seconds()), CPU_TOLERANCE)
 
     def test_one_tick_of_polling_is_not_work_but_output_or_a_process_or_real_cpu_is(self) -> None:
         idle = (3, "100 0:01.00 101 0:00.00")

@@ -20,6 +20,21 @@ from running import COMMAND_TIMEOUT, TERMINATE_GRACE, TimedOut, signal_session, 
 READ_CHUNK = 65_536
 WORK_CPU_SECONDS = 0.1
 SECONDS_PER_DAY = 86_400
+PROC_STAT = "/proc/{pid}/stat"
+UTIME_FIELD = 11
+STIME_FIELD = 12
+
+
+def cpu_clock(pid: str, clock: str) -> str:
+    """The CPU time of process pid in seconds to the clock tick, read from /proc where the kernel has it, since
+    procps prints whole seconds; clock, as ps printed it, where it does not."""
+    assert pid.isdigit(), f"cpu_clock was given process id {pid!r}; pass the digits ps printed"
+    try:
+        fields = Path(PROC_STAT.format(pid=pid)).read_text().rpartition(")")[2].split()
+    except OSError:
+        return clock
+    assert len(fields) > STIME_FIELD, f"/proc has {len(fields)} fields for process {pid}; it has at least {STIME_FIELD + 1} after the name"
+    return f"{(int(fields[UTIME_FIELD]) + int(fields[STIME_FIELD])) / os.sysconf('SC_CLK_TCK'):.2f}"
 
 
 def cpu_seconds(clock: str) -> float:
@@ -224,7 +239,8 @@ class Watching:
         # The command leads its own session, so its process group holds every process it started.
         table = subprocess.run(["ps", "-o", "pid=,time=", "-g", str(process.pid)], capture_output=True, text=True).stdout if running else ""
         assert chunks >= 0, f"{self.watcher['name']} counted {chunks} chunks of output; count up from 0"
-        processes = " ".join(sorted(table.split("\n")))
+        rows = [row.split() for row in table.split("\n") if row.strip()]
+        processes = " ".join(sorted(f"{pid} {cpu_clock(pid, clock)}" for pid, clock in rows))
         assert running or processes == "", f"{self.watcher['name']} lists processes {processes!r} with no command running"
         return chunks, processes
 

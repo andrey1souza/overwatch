@@ -10,8 +10,8 @@ reruns it after each change.
 A watch command rebuilds on its own after each change it cares about, and says nothing of which files a build read,
 so a report is never stamped with a version. Instead a client asks for settled reports: the daemon starts again each
 watch command that has exited, since it no longer watches, and answers once each watcher's settle time has passed
-since the request with no output from it and no change in its processes or their CPU time, and every watcher has a
-report. Each watcher's latest report then covers the files as they were when the client asked, given that a watch
+since the request with no output from it, no process starting or ending, and no gain of WORK_CPU_SECONDS of CPU time
+between two samples, and every watcher has a report. Each watcher's latest report then covers the files as they were when the client asked, given that a watch
 command starts reacting to a change within its settle time, and that while it reacts it prints, starts or ends a
 process, or uses CPU, unless it has finished inside it. The settle time is SETTLE_SECONDS unless a watcher's settle
 setting says. A watcher's timeout counts from the launch of its watch command, or from the first work the daemon sees
@@ -41,7 +41,7 @@ from protocol import FOLLOW_SECONDS, Server, reports_reply, waiting_problem
 from engine import Event, answer_event, event_from, followed_output, guarded
 from records import Report
 from running import COMMAND_TIMEOUT, run_persistent_checks
-from watching import Watching
+from watching import Watching, is_work
 from workspace import repository_of
 
 # How long a daemon waits for its next client before it stops.
@@ -72,6 +72,7 @@ class Daemon:
         self.asked = time.monotonic()
         self.open = 0
         self.stopped = threading.Event()
+        self.sampler_error: str | None = None
         # Requests are answered on threads of their own, so they count themselves in and out under this lock.
         self.counting = threading.Lock()
         # Clients ask on threads of their own, so one search for watchers runs at a time and adds each once.
@@ -87,6 +88,8 @@ class Daemon:
         and {"op": "event", "event": E} gives the hook output for E, a host's hook event in the project. A reply with
         reports gives each one's status line in statuses."""
         assert isinstance(request, dict), f"request {request!r} is not a JSON object"
+        if self.sampler_error is not None:
+            return {"error": f"the daemon stopped timing checks: {self.sampler_error}", "version": self.version}
         with self.answering():
             op = request.get("op")
             reply = (self.settled() if op == "settled" else self.changed(request.get("since"), request.get("wait", FOLLOW_SECONDS)) if op == "changed" else
@@ -203,8 +206,7 @@ class Daemon:
     def latest_reports(self, watchings: list[Watching]) -> list[Report]:
         """Each of watchings' latest report, leaving out those with none yet."""
         assert all(isinstance(each, Watching) for each in watchings), f"latest_reports was given {watchings!r}; pass watchers"
-        latest = [each.latest() for each in watchings]
-        reports = [report for report in latest if report is not None]
+        reports = [report for report in (each.latest() for each in watchings) if report is not None]
         assert len(reports) <= len(watchings), f"{len(reports)} reports from {len(watchings)} watchers; give one each at most"
         return reports
 
@@ -213,11 +215,12 @@ class Daemon:
         not a client asks."""
         assert isinstance(self.watchings, list), f"the daemon's watchers are {self.watchings!r}; build it with Daemon(project, root)"
         assert not self.stopped.is_set(), "the daemon was asked to sample its watchers after it stopped"
-        while not self.stopped.wait(TICK_SECONDS):
-            now = time.monotonic()
-            for each in self.watchings:
-                each.sample(now)
-        assert self.stopped.is_set(), "the daemon stopped sampling its watchers before it stopped"
+        try:
+            while not self.stopped.wait(TICK_SECONDS):
+                for each in self.watchings:
+                    each.sample(time.monotonic())
+        except (OSError, ValueError, AssertionError) as error:
+            self.sampler_error = f"{error}"
 
     def discover(self) -> None:
         """Searches the project for its watchers afresh and starts each with a watch command the daemon lacks, so one
@@ -329,8 +332,10 @@ class Daemon:
 
     def wait_until_settled(self, watchings: list[Watching], asked: float) -> None:
         """Returns once every one of watchings has been inactive for its settle time since asked, with no output and
-        no change in its processes, and has a report, or has published a timeout."""
+        no change in its processes, and has a report, or has published a timeout, or when the longest timeout and
+        settle time have passed, since a watcher can start work after asked."""
         assert asked <= time.monotonic(), f"settling was asked at {asked}, after now; pass when the client asked"
+        assert len(set(map(id, watchings))) == len(watchings), f"settling was asked about {len(watchings)} watchers with one twice"
         seen = [each.activity() for each in watchings]
         inactive_since = [asked] * len(watchings)
         # Every watcher has settled or timed out by its timeout, so the longest bounds the wait.
@@ -347,13 +352,13 @@ class Daemon:
             settled = set()
             for index, each in enumerate(watchings):
                 activity = each.activity()
-                if activity != seen[index]:
-                    seen[index], inactive_since[index] = activity, now
+                if is_work(seen[index], activity):
+                    inactive_since[index] = now
+                seen[index] = activity
                 if now - inactive_since[index] >= settles[index] and each.latest() is not None or each.has_timed_out() or each.cannot_start() is not None or each.gave_no_report() is not None:
                     settled.add(index)
             if len(settled) == count:
                 break
-        assert len(settled) == len(watchings), f"stopped waiting with {len(watchings) - len(settled)} watchers neither settled nor timed out"
 
 def is_reconfigured(watching: Watching, configured: dict[str, Watcher]) -> bool:
     """Whether configured, the project's watchers as it now configures them by key, gives watching's watcher other
