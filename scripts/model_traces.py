@@ -89,14 +89,14 @@ Events == EVENTS
 Truths == TRUTHS
 VARIABLES scenario, step, sent, wakes
 traceVars == <<vars, scenario, step, sent, wakes>>
-TraceInit == Init /\ scenario \in 1..Len(Events) /\ truth = Truths[scenario]
+TraceInit == Init /\ shows /\ scenario \in 1..Len(Events) /\ truth = Truths[scenario]
              /\ step = 0 /\ sent = 0 /\ wakes = 0
 Event == Events[scenario][step + 1]
 Action == CASE Event = "Start" -> TurnStarts
             [] Event = "Edit" -> Edit
             [] Event = "Outside" -> OutsideEdit
             [] Event = "Move" -> HeadMoves
-            [] Event = "Quiet" -> QuietElapses
+            [] Event = "Quiet" -> QuietElapses /\ shows'
             [] Event = "Absorb" -> Absorb
             [] Event = "Build" -> RunEnds /\ pending'[Len(pending')].at = head
 STALE
@@ -138,7 +138,7 @@ Step(e) == CASE e = "Start" -> TurnStarts
              [] e = "Edit" -> Edit
              [] e = "Outside" -> OutsideEdit
              [] e = "Move" -> HeadMoves
-             [] e = "Quiet" -> QuietElapses
+             [] e = "Quiet" -> QuietElapses /\ shows'
              [] e = "Absorb" -> Absorb
              [] e = "Tick" -> Tick
              [] e = "Timeout" -> TimesOut
@@ -146,7 +146,7 @@ Step(e) == CASE e = "Start" -> TurnStarts
              [] e = "Flush" -> Flush
              [] e = "Complete" -> TurnCompletes
 Named == {"Start", "Edit", "Outside", "Move", "Quiet", "Absorb", "Tick", "Timeout", "Read", "Flush", "Complete"}
-ExploreInit == Init /\ history = <<>>
+ExploreInit == Init /\ shows /\ history = <<>>
 ExploreNext == \/ \E e \in Named : Step(e) /\ history' = Append(history, e)
                \/ Built(head) /\ history' = Append(history, "Build")
                \/ \E v \in Versions : v < head /\ Built(v) /\ history' = Append(history, "Build@" \o ToString(v))

@@ -61,7 +61,7 @@ class Signature:
 class WatcherState:
     """One check's watcher: whether a build runs, the version it started from, whether a change waits for the next
     build, whether the watcher has built once, how many builds it has completed, those not read yet, and how long the
-    running build has taken."""
+    running build has taken, and whether the running build shows work, which only a build that does has a clock."""
     busy: bool
     start: Version
     quiet: bool
@@ -69,6 +69,7 @@ class WatcherState:
     produced: int
     pending: tuple[Snapshot, ...]
     elapsed: int
+    shows: bool
 
 
 @dataclass(frozen=True)
