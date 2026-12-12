@@ -14,8 +14,8 @@ since the request with no output from it and no change in its processes or their
 report. Each watcher's latest report then covers the files as they were when the client asked, given that a watch
 command starts reacting to a change within its settle time, and that while it reacts it prints, starts or ends a
 process, or uses CPU, unless it has finished inside it. The settle time is SETTLE_SECONDS unless a watcher's settle
-setting says. A watcher's timeout counts from the first work the daemon sees while no build runs, whichever client
-asks. When it passes, the daemon publishes timeout once as a build, the result model's TimesOut, which every client
+setting says. A watcher's timeout counts from the launch of its watch command, or from the first work the daemon sees
+after a build, whichever client asks. When it passes, the daemon publishes timeout once as a build, the result model's TimesOut, which every client
 then reads until a real build replaces it.
 
 Copyright (c) 2026 benomahony. SPDX-License-Identifier: MIT

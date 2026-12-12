@@ -87,6 +87,11 @@ class DaemonClockTests(unittest.TestCase):
     def summaries(self, op: str) -> list[str]:
         return [report.summary for report in daemon.latest(self.project, self.data, op)]
 
+    def release(self, path: Path) -> None:
+        """Lets the watch command that waits for path exit."""
+        path.touch()
+        assert path.is_file(), f"{path} was not made"
+
     def change_unwatched_file(self) -> None:
         """Changes a file the watch command does not read."""
         (self.project / "unwatched.txt").write_text("changed")
@@ -140,6 +145,22 @@ class DaemonClockTests(unittest.TestCase):
         for now in (1.0, 2.0, 3.0):
             watching.sample(now)
         self.assertEqual((watching.busy, watching.published()), (False, 1))
+
+    def test_a_command_that_exits_with_no_report_after_its_timeout_leaves_the_timeout_standing(self) -> None:
+        release = Path(self.temporary.name) / "release"
+        self.watching(f"""
+            import time
+            from pathlib import Path
+            print("busy", flush=True)
+            while not Path({str(release)!r}).exists():
+                time.sleep(0.05)
+            """, timeout=1)
+        self.serving()
+        eventually(self.generation, lambda generation: generation == 1, seconds=8)
+        self.release(release)
+        pause(1.0)
+        reply = daemon.ask(self.project, self.data, {"op": "changed", "since": 0, "wait": daemon.FOLLOW_SECONDS})
+        self.assertEqual(([report["summary"] for report in reply["reports"]], reply["generation"]), (["timed out after 1s"], 1))
 
     def test_one_tick_of_polling_is_not_work_but_output_or_a_process_or_real_cpu_is(self) -> None:
         idle = (3, "100 0:01.00 101 0:00.00")
