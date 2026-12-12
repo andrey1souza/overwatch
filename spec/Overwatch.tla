@@ -149,6 +149,9 @@ start of the run that was waiting when the change came.
 A change can start no check, as an edit to a file the watch command does not read.
 Absorb ends the quiet period of such a change when a baseline exists and the
 latest result already equals the outcome at head.
+That guard is an assumption. An implementation sees only that no check started,
+and EveryEditIsChecked rests on the guard. It does not hold for a check that
+hangs without output and without CPU time: nothing shows that it started.
 *)
 Edit ==
     /\ turn = "running" /\ head < MaxEdits
