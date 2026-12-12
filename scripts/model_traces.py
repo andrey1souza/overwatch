@@ -65,6 +65,8 @@ EXPLORE_SEED = 20261110
 EXPLORE_WALKS = 300
 EXPLORE_DEPTH = 14
 MAX_EDITS = 2
+MODEL_TIMEOUT = 2
+WATCHER_FIELDS = ('busy', 'elapsed', 'produced')
 # A build of an older version than head is named for it, so a replay builds that version without re-deriving `from`.
 STALE_BUILDS = [f'Build@{version}' for version in range(MAX_EDITS)]
 EXPLORED_EVENTS = {'Start', 'Edit', 'Outside', 'Move', 'Quiet', 'Absorb', 'Tick', 'Timeout', 'Build', *STALE_BUILDS, 'Read', 'Flush', 'Complete'}
@@ -122,7 +124,8 @@ Export == PrintT("OVERWATCH_TRACE " \o
     "{\"scenario\":" \o ToString(scenario) \o ",\"step\":" \o ToString(step) \o
     ",\"known\":" \o Bool(report.known) \o ",\"failures\":" \o SetJSON(report.failures) \o
     ",\"guarded\":" \o Bool(Guard) \o ",\"sent\":" \o ToString(sent) \o
-    ",\"wakes\":" \o ToString(wakes) \o ",\"turn\":" \o Quote(turn) \o "}")
+    ",\"wakes\":" \o ToString(wakes) \o ",\"turn\":" \o Quote(turn) \o
+    ",\"busy\":" \o Bool(busy) \o ",\"elapsed\":" \o ToString(elapsed) \o ",\"produced\":" \o ToString(produced) \o "}")
 =============================================================================
 '''.replace('EVENTS', '<<' + ', '.join('<<' + ', '.join(json.dumps(event) for event in steps) + '>>' for steps in events) + '>>').replace('TRUTHS', '<<' + ', '.join(truths) + '>>').replace('STALE\n', ''.join(
         f'            [] Event = "{event}" -> RunEnds /\\ pending\'[Len(pending\')].at = {event.removeprefix("Build@")}\n' for event in STALE_BUILDS))
@@ -173,7 +176,7 @@ NEXT ExploreNext
 CONSTANTS
     Names = {{"a", "b"}}
     MaxEdits = {MAX_EDITS}
-    Timeout = 2
+    Timeout = {MODEL_TIMEOUT}
 INVARIANTS
     Export
 ''')
@@ -208,7 +211,7 @@ NEXT TraceNext
 CONSTANTS
     Names = {"a", "b"}
     MaxEdits = MAX_EDITS
-    Timeout = 2
+    Timeout = MODEL_TIMEOUT
 INVARIANTS
     TypeOK
     BufferedResultsAreOrdered
@@ -216,7 +219,7 @@ INVARIANTS
     ResultsMatchBuilds
     BaselineNeverAbsorbsEdits
     Export
-'''.replace('MAX_EDITS', str(MAX_EDITS)))
+'''.replace('MAX_EDITS', str(MAX_EDITS)).replace('MODEL_TIMEOUT', str(MODEL_TIMEOUT)))
         result = subprocess.run(['java', '-XX:+UseParallelGC', '-Xmx512m', '-cp', str(jar),
                                  'tlc2.TLC', '-workers', '1', '-metadir', str(work / 'states'),
                                  str(work / 'Conformance.tla')], text=True, capture_output=True, timeout=120)
@@ -235,8 +238,9 @@ INVARIANTS
         for scenario, (name, truth, events) in enumerate(cases, 1):
             steps = events.split()
             expected = [rows.pop((scenario, step)) for step in range(len(steps) + 1)]
+            watcher = [{field: row.pop(field) for field in WATCHER_FIELDS} for row in expected]
             traces.append({'name': name, 'kind': 'check' if name.startswith('check:') else 'watch',
-                           'truth': truth, 'events': steps, 'expected': expected})
+                           'truth': truth, 'events': steps, 'expected': expected, 'watcher': watcher})
         assert not rows, f'TLC emitted unexpected states: {rows}'
         assert len(traces) == len(cases), 'Every model schedule must have a replay fixture'
         return traces
