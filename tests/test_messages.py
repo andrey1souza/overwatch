@@ -8,8 +8,10 @@ from pathlib import Path
 import unittest
 
 import paths
-from messages import failure_message, report_key
-from records import Report
+from dataclasses import replace
+
+from messages import failure_message, is_regression, report_key
+from records import TIMED_OUT, First, Report
 
 assert paths.ROOT.is_dir(), f"{paths.ROOT} is not the repository; import paths to put engine/ on the import path"
 
@@ -54,3 +56,23 @@ class FailureMessageTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class RegressionTests(unittest.TestCase):
+    """A regression is the model's NewFailure of the result's failures against its baseline's, as sets."""
+
+    def setUp(self) -> None:
+        self.report = python_report("pytest", "")
+        self.key = report_key(self.report)
+        assert self.report.failed and self.report.failures, "the fixture report fails with a named failure"
+
+    def test_a_failure_nothing_names_or_counts_is_no_new_one_against_a_failing_baseline(self) -> None:
+        bare = replace(self.report, failures=(), summary="compilation failed")
+        self.assertFalse(is_regression(bare, {self.key: First(True, ("legacy",), "1 failed")}))
+        self.assertTrue(is_regression(bare, {self.key: First(False, (), "4 passed")}))
+
+    def test_a_timeout_is_always_new(self) -> None:
+        timed_out = replace(self.report, failures=(TIMED_OUT,), summary="timed out")
+        self.assertTrue(is_regression(timed_out, {self.key: First(True, (TIMED_OUT,), "timed out")}))
+        self.assertFalse(is_regression(replace(self.report, environment="no python"), {}))
+

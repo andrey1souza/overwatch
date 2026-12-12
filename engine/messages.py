@@ -11,11 +11,17 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from records import First, Report
+from records import TIMED_OUT, First, Report
 from discovery import key_of
+from model import Name
 
 
 FAILURE_LIMIT = 10
+# The member every failing result's set of failures holds, so a failure no name or count describes is still one, and
+# the prefix of the member each failure a summary counts but cannot name gets: "#error 0 3" is the third error its
+# first error count gives. No check's parser names a failure starting with it.
+FAILED = Name("#failed")
+COUNTED = "#"
 # A timing assertion in a test's output, as "took 87ms (limit: 50ms)" or a test reading elapsed time.
 TIMING = re.compile(r"\btook \d+(?:\.\d+)? ?m?s\b|\belapsed\b|\bperf_counter\b")
 
@@ -62,19 +68,37 @@ def known_failures(report: Report, baseline: Mapping[str, First]) -> list[str]:
     return known
 
 
+def failure_set(failed: bool, failures: tuple[str, ...], summary: str) -> frozenset[Name]:
+    """A result's failures as the model's set of them: none when it passed; else FAILED, each failure it names, and
+    a member for each failure its summary counts, so a count that grows adds members as a new name does."""
+    if not failed:
+        return frozenset()
+    counted = [Name(f"{COUNTED}{kind} {index}") for kind, count in failure_counts(summary).items() for index in range(1, count + 1)]
+    members = frozenset({FAILED, *(Name(name) for name in failures), *counted})
+    assert FAILED in members and len(members) >= 1 + len(counted), f"failure set {sorted(members)} lost a counted failure or FAILED"
+    assert all(name in members for name in failures), f"failure set {sorted(members)} lost a named failure of {failures}"
+    return members
+
+
+def new_failure(failures: frozenset[Name], baseline: frozenset[Name]) -> bool:
+    """The model's NewFailure: whether failures, a result's set of them, holds a timeout or one baseline lacks."""
+    assert isinstance(failures, frozenset) and isinstance(baseline, frozenset), f"new_failure compares sets, not {type(failures).__name__} and {type(baseline).__name__}"
+    new = TIMED_OUT in failures or not failures <= baseline
+    assert not new or failures, "an empty set of failures holds no new one"
+    return new
+
+
 def is_regression(report: Report, baseline: Mapping[str, First]) -> bool:
-    """Whether a report fails in a way its baseline, the session's first result, did not."""
-    if not report.failed or report.environment:
+    """Whether a report fails in a way its baseline, the session's first result, did not: the model's NewFailure of
+    their sets of failures. A check that cannot run reports no failure of the code."""
+    if report.environment:
         return False
     first = baseline.get(report_key(report))
-    known = set(known_failures(report, baseline))
-    if first is None or not first.failed or any(name not in known for name in report.failures):
-        return True
-    previous, counts = failure_counts(first.summary), failure_counts(report.summary)
-    grew = [kind for kind, count in counts.items() if count > previous.get(kind, 0)]
-    assert first.failed and report.failed, f"{report.name} compared counts without two failing results; compare only failing ones"
-    assert set(grew) <= set(counts), f"{report.name} grew in {grew}, which its summary does not count"
-    return bool(grew)
+    known = failure_set(first.failed, first.failures, first.summary) if first is not None else frozenset()
+    current = failure_set(report.failed, report.failures, report.summary)
+    assert first is None or not first.failed or FAILED in known, f"{report.name}'s failing baseline has no failure set"
+    assert report.failed == bool(current), f"{report.name} failed {report.failed} but has failure set {sorted(current)}"
+    return new_failure(current, known)
 
 
 def failure_counts(summary: str) -> dict[str, int]:
