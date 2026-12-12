@@ -29,28 +29,49 @@ baseline belongs to; own is the versions those edits made, which only the
 properties read. TypeOK constrains their domains without advancing an execution.
 *)
 VARIABLES
-    truth, head, based, busy, from, quiet, installed,
+    truth, head, based, busy, start, quiet, installed,
     produced, consumed, pending, report, baseline, wasFailing,
     outbox, told, flush, turn, toldThisTurn, promptQueued, knows, elapsed, edited,
     touched, own
 
-vars == <<truth, head, based, busy, from, quiet, installed,
-          produced, consumed, pending, report, baseline, wasFailing,
-          outbox, told, flush, turn, toldThisTurn, promptQueued, knows, elapsed, edited,
-          touched, own>>
+(* Section: Owners
+
+Each variable belongs to exactly one part of the system. The world is the
+code's real results, the workspace version and the commit's version; a ghost
+is read only by the properties. The watcher runs the check, the session reads
+its results and decides what is new, and the host tells the agent. An
+implementation keeps each owned part as one record of the same name, whose
+fields are these variables, of the types TypeOK gives them.
+*)
+WorldState == <<truth, head, based>>
+GhostState == <<own>>
+WatcherState == <<busy, start, quiet, installed, produced, pending, elapsed>>
+SessionState == <<consumed, report, baseline, wasFailing, told, edited, touched>>
+HostState == <<outbox, flush, turn, toldThisTurn, promptQueued, knows>>
+
+vars == <<WorldState, GhostState, WatcherState, SessionState, HostState>>
+
+(* The records the variables hold, named so an implementation's records can
+   carry the same names: a completed build waiting to be read, the latest
+   result read, the baseline, a queued message and what was last told. *)
+Snapshot == [id : 1..(MaxEdits + 1), at : Versions, failures : Outcomes]
+Report == [known : BOOLEAN, id : 0..(MaxEdits + 1), at : Versions, failures : Outcomes]
+Baseline == [known : BOOLEAN, at : Versions, failures : Outcomes]
+Message == [held : BOOLEAN, waking : BOOLEAN, failures : Outcomes]
+Signature == [kind : {"none", "failed", "recovered"}, fresh : Outcomes]
 
 TypeOK ==
     /\ truth \in [Versions -> Results]
     /\ head \in Versions /\ based \in 0..head
-    /\ busy \in BOOLEAN /\ from \in Versions /\ quiet \in BOOLEAN /\ installed \in BOOLEAN
+    /\ busy \in BOOLEAN /\ start \in Versions /\ quiet \in BOOLEAN /\ installed \in BOOLEAN
     /\ produced \in 0..(MaxEdits + 1) /\ consumed \in 0..produced
-    /\ pending \in Seq([id : 1..(MaxEdits + 1), at : Versions, failures : Outcomes])
+    /\ pending \in Seq(Snapshot)
     /\ Len(pending) <= MaxEdits + 1
-    /\ report \in [known : BOOLEAN, id : 0..produced, at : Versions, failures : Outcomes]
-    /\ baseline \in [known : BOOLEAN, at : Versions, failures : Outcomes]
+    /\ report \in Report /\ report.id <= produced
+    /\ baseline \in Baseline
     /\ wasFailing \in BOOLEAN
-    /\ outbox \in [held : BOOLEAN, waking : BOOLEAN, failures : Outcomes]
-    /\ told \in [kind : {"none", "failed", "recovered"}, fresh : Outcomes]
+    /\ outbox \in Message
+    /\ told \in Signature
     /\ flush \in BOOLEAN
     /\ turn \in {"idle", "running"}
     /\ toldThisTurn \in BOOLEAN /\ promptQueued \in BOOLEAN
@@ -75,7 +96,7 @@ baseline is known and no notification has been sent.
 Init ==
     /\ truth \in [Versions -> Results]
     /\ head = 0 /\ based = 0
-    /\ busy = TRUE /\ from = 0 /\ quiet = FALSE /\ installed = FALSE
+    /\ busy = TRUE /\ start = 0 /\ quiet = FALSE /\ installed = FALSE
     /\ produced = 0 /\ consumed = 0 /\ pending = <<>>
     /\ report = [known |-> FALSE, id |-> 0, at |-> 0, failures |-> {}]
     /\ baseline = NoBaseline
@@ -128,14 +149,14 @@ Edit ==
     /\ turn = "running" /\ head < MaxEdits
     /\ head' = head + 1 /\ quiet' = TRUE /\ edited' = TRUE
     /\ touched' = TRUE /\ own' = own \cup {head + 1}
-    /\ UNCHANGED <<truth, based, busy, from, installed, produced, consumed, pending,
+    /\ UNCHANGED <<truth, based, busy, start, installed, produced, consumed, pending,
                    report, baseline, wasFailing, outbox, told, flush, turn,
                    toldThisTurn, promptQueued, knows, elapsed>>
 
 OutsideEdit ==
     /\ head < MaxEdits
     /\ head' = head + 1 /\ quiet' = TRUE
-    /\ UNCHANGED <<truth, based, busy, from, installed, produced, consumed, pending,
+    /\ UNCHANGED <<truth, based, busy, start, installed, produced, consumed, pending,
                    report, baseline, wasFailing, outbox, told, flush, turn,
                    toldThisTurn, promptQueued, knows, elapsed, edited, touched, own>>
 
@@ -144,21 +165,21 @@ HeadMoves ==
     /\ head' = head + 1 /\ based' = head + 1
     /\ baseline' = NoBaseline /\ touched' = FALSE /\ own' = {}
     /\ quiet' = TRUE /\ pending' = <<>>
-    /\ from' = IF busy THEN head + 1 ELSE from
+    /\ start' = IF busy THEN head + 1 ELSE start
     /\ elapsed' = IF busy THEN 0 ELSE elapsed
     /\ UNCHANGED <<truth, busy, installed, produced, consumed, report, wasFailing, outbox,
                    told, flush, turn, toldThisTurn, promptQueued, knows, edited>>
 
 QuietElapses ==
     /\ quiet /\ installed
-    /\ quiet' = FALSE /\ busy' = TRUE /\ from' = head /\ elapsed' = 0
+    /\ quiet' = FALSE /\ busy' = TRUE /\ start' = head /\ elapsed' = 0
     /\ UNCHANGED <<truth, head, based, installed, produced, consumed, pending,
                    report, baseline, wasFailing, outbox, told, flush, turn,
                    toldThisTurn, promptQueued, knows, edited, touched, own>>
 
 Tick ==
     /\ busy /\ elapsed < Timeout /\ elapsed' = elapsed + 1
-    /\ UNCHANGED <<truth, head, based, busy, from, quiet, installed, produced,
+    /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced,
                    consumed, pending, report, baseline, wasFailing, outbox,
                    told, flush, turn, toldThisTurn, promptQueued, knows, edited,
                    touched, own>>
@@ -175,19 +196,19 @@ Buffer(v, f) ==
     /\ produced' = produced + 1
     /\ pending' = Append(pending, [id |-> produced + 1, at |-> v, failures |-> f])
     /\ busy' = FALSE /\ installed' = TRUE
-    /\ UNCHANGED <<truth, head, based, from, quiet, consumed, report, baseline,
+    /\ UNCHANGED <<truth, head, based, start, quiet, consumed, report, baseline,
                    wasFailing, outbox, told, flush, turn, toldThisTurn, promptQueued, knows, elapsed, edited,
                    touched, own>>
 
-RunEnds == busy /\ \E v \in from..head : Buffer(v, truth[v])
-TimesOut == busy /\ elapsed = Timeout /\ Buffer(from, {TimedOut})
+RunEnds == busy /\ \E v \in start..head : Buffer(v, truth[v])
+TimesOut == busy /\ elapsed = Timeout /\ Buffer(start, {TimedOut})
 
 ReadResults ==
     /\ pending # <<>>
     /\ LET latest == pending[Len(pending)]
        IN Deliver(latest.at, latest.id, latest.failures)
     /\ consumed' = produced /\ pending' = <<>> /\ edited' = FALSE
-    /\ UNCHANGED <<truth, head, based, busy, from, quiet, installed, produced,
+    /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced,
                    turn, toldThisTurn, promptQueued, knows, elapsed, touched, own>>
 
 (* Section: Notification delivery and turn completion
@@ -208,14 +229,14 @@ Flush ==
                    THEN toldThisTurn' = TRUE /\ UNCHANGED promptQueued
                    ELSE promptQueued' = TRUE /\ UNCHANGED toldThisTurn
          ELSE UNCHANGED <<outbox, knows, toldThisTurn, promptQueued>>
-    /\ UNCHANGED <<truth, head, based, busy, from, quiet, installed, produced, consumed,
+    /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced, consumed,
                    pending, report, baseline, wasFailing, told, turn, elapsed, edited,
                    touched, own>>
 
 TurnStarts ==
     /\ turn = "idle" /\ turn' = "running"
     /\ toldThisTurn' = promptQueued /\ promptQueued' = FALSE /\ flush' = TRUE
-    /\ UNCHANGED <<truth, head, based, busy, from, quiet, installed, produced, consumed,
+    /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced, consumed,
                    pending, report, baseline, wasFailing, outbox, told, knows, elapsed, edited,
                    touched, own>>
 
@@ -227,7 +248,7 @@ TurnCompletes ==
          THEN /\ toldThisTurn' = TRUE /\ promptQueued' = TRUE /\ knows' = report.failures
               /\ UNCHANGED <<turn, flush>>
          ELSE /\ turn' = "idle" /\ flush' = TRUE /\ UNCHANGED <<toldThisTurn, promptQueued, knows>>
-    /\ UNCHANGED <<truth, head, based, busy, from, quiet, installed, produced, consumed,
+    /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced, consumed,
                    pending, report, baseline, wasFailing, outbox, told, elapsed, edited,
                    touched, own>>
 
