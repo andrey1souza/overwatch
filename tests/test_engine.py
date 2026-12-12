@@ -364,6 +364,15 @@ class CodexHookTests(CodexHook):
         self.addCleanup(os.kill, pid, signal.SIGKILL)
         return True
 
+    def test_a_zanity_summary_ending_in_how_long_the_check_took_is_read_as_the_run_it_ends(self) -> None:
+        zanity = next(checker for checker in discovery.CHECKERS if checker["name"] == "zanity")
+        for took in ("42ms", "0.51s", "1m05s"):
+            with self.subTest(took=took):
+                clean = reading.read_report(zanity, f"zanity: checked 235 files, skipped 1120 files, no issues found ({took}).\n")
+                failing = reading.read_report(zanity, f"zanity: 2 errors, 0 warnings in 1/235 files, skipped 1120 files ({took}).\n")
+                assert clean is not None and failing is not None, f"a zanity summary timed {took} was not read; check its summary pattern"
+                self.assertEqual((clean.failed, failing.failed), (False, True))
+
     def test_a_check_past_its_timeout_reports_a_timeout_and_no_error(self) -> None:
         self.tool("cargo", "", 0)
         # The fake leaves a sleep of its own running in the background, as a suite's worker processes would.
