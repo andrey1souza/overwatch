@@ -2,3 +2,6 @@
 __pycache__/
 *.py[cod]
 node_modules/
+
+# Codex hooks for tools of one machine, which name its paths.
+.codex/hooks.json
