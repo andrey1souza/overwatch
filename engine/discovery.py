@@ -25,6 +25,11 @@ OVERRIDE_PATH = ".overwatch.json"
 TABLE_SECTIONS = {"search": dict, "environment": list, "watchers": list, "checkers": list}
 
 
+# How a watcher's output may be read besides its summary and failure patterns: "json", one object a run, each on a
+# line of its own, holding the run's findings and its totals.
+FORMATS = ("json",)
+
+
 def compile_patterns(watcher: dict[str, Any], source: str) -> None:
     """Compiles each of the watcher's patterns as the readers do, or raises ConfigurationError naming source, the
     file that gave the pattern that does not."""
@@ -56,9 +61,12 @@ def table_of(text: str, source: str) -> dict[str, Any]:
     for entry in [*table["watchers"], *table["checkers"]]:
         if not isinstance(entry, dict) or not all(isinstance(entry.get(field), str) and entry[field] for field in ("name", "marker")):
             raise ConfigurationError(f"every watcher and checker in {source} needs a non-empty string name and marker; fix {entry}")
+        if "format" in entry and entry["format"] not in FORMATS:
+            raise ConfigurationError(f"{source} gives {entry['name']} the format {entry['format']!r}; leave it out to read summary lines, or give one of {FORMATS}")
         compile_patterns(entry, source)
     assert all(isinstance(table[section], kind) for section, kind in TABLE_SECTIONS.items()), f"{source} passed with sections of the wrong kind"
     assert all(entry["name"] for entry in [*table["watchers"], *table["checkers"]]), f"{source} passed with an unnamed entry"
+    assert all(entry.get("format") in (None, *FORMATS) for entry in [*table["watchers"], *table["checkers"]]), f"{source} passed with an unknown format"
     return table
 
 
@@ -79,6 +87,7 @@ class Watcher(TypedDict, total=False):
     failed: str
     result: str
     failure: str
+    format: str
     dir: str
     env: dict[str, str]
 

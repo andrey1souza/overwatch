@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import os
 from pathlib import Path
-import re
 import signal
 import subprocess
 import time
@@ -15,7 +14,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 from records import TIMED_OUT, Report, Settled
 from unix import output_selector, read_available
-from reading import ANSI, command_for, command_line, read_report
+from reading import ANSI, command_for, command_line, read_report, reads_runs, run_ends
 from discovery import ConfigurationError, Watcher, language_of, seconds_of, subproject
 
 
@@ -70,7 +69,7 @@ def _run_command(
     only _run_check calls it, with a watcher's command from watchers.json or the project's own .overwatch.json, which
     read_override accepts only from the user who runs the hook. It runs as an argument list, never through a shell,
     with no input."""
-    if stop_after_report and "summary" not in watcher:
+    if stop_after_report and not reads_runs(watcher):
         raise ConfigurationError(f"{watcher['name']} runs a watch command but has no summary; give it one in .overwatch.json or watchers.json")
     if not argv:
         raise ConfigurationError(f"{watcher['name']} has an empty command; give it argv or baseline in .overwatch.json")
@@ -98,8 +97,7 @@ def _run_command(
             raise TimedOut(command, timeout, terminate(process).decode(errors="replace"))
         return output.decode(errors="replace"), process.returncode
 
-    summary = re.compile(watcher["summary"], re.MULTILINE)
-    chunks, reported, exited = _read_until_report(process, summary, time.monotonic() + timeout)
+    chunks, reported, exited = _read_until_report(process, watcher, time.monotonic() + timeout)
     # However the reading ended, the command is stopped here, once, keeping what it printed meanwhile.
     chunks.append(terminate(process))
     output = b"".join(chunks).decode(errors="replace")
@@ -108,10 +106,11 @@ def _run_command(
     return output, None if reported else process.returncode
 
 
-def _read_until_report(process: subprocess.Popen[bytes], summary: re.Pattern[str], deadline: float) -> tuple[list[bytes], bool, bool]:
-    """What process prints until a complete line matches summary, it exits, or deadline passes, and whether it
-    reported and whether it exited; it is left running for the caller to stop."""
+def _read_until_report(process: subprocess.Popen[bytes], watcher: Watcher, deadline: float) -> tuple[list[bytes], bool, bool]:
+    """What process prints until its complete lines end a run of the watcher's, it exits, or deadline passes, and
+    whether it reported and whether it exited; it is left running for the caller to stop."""
     assert process.stdout is not None, f"process {process.pid} has no output pipe to read; open it with stdout=PIPE"
+    assert reads_runs(watcher), f"{watcher['name']} marks no run's end, so its watch command cannot be stopped after one"
     selector = output_selector(process.stdout)
     chunks: list[bytes] = []
     reported = exited = False
@@ -121,7 +120,7 @@ def _read_until_report(process: subprocess.Popen[bytes], summary: re.Pattern[str
             if chunk:
                 chunks.append(chunk)
                 text = ANSI.sub("", b"".join(chunks).decode(errors="replace"))
-                reported = summary.search(text[:text.rfind('\n') + 1]) is not None
+                reported = bool(run_ends(watcher, text[:text.rfind('\n') + 1]))
             exited = not reported and process.poll() is not None
     finally:
         selector.close()
@@ -131,11 +130,15 @@ def _read_until_report(process: subprocess.Popen[bytes], summary: re.Pattern[str
 
 def unmatched(watcher: Watcher, argv: list[str], output: str) -> str:
     """Why argv, the watcher's command, gave no report: its output, the last of which is shown, has no line its
-    summary pattern matches."""
+    summary pattern matches, or for a JSON watcher no run record."""
     assert argv, f"{watcher['name']} gave no report from an empty command; name the command that ran"
     tail = output.strip()[-2_000:]
     detail = f"\n\n{tail}" if tail else ""
-    message = f"{command_line(argv)} gave no matching summary; make the summary pattern for {watcher['name']} in .overwatch.json match its output{detail}"
+    if watcher.get("format") == "json":
+        message = (f"{command_line(argv)} printed no JSON run record holding findings and totals; make it print each run as one JSON object "
+                   f"on a line of its own{detail}")
+    else:
+        message = f"{command_line(argv)} gave no matching summary; make the summary pattern for {watcher['name']} in .overwatch.json match its output{detail}"
     assert message.endswith(detail), f"the message for {watcher['name']} lost its output"
     return message
 
