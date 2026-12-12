@@ -92,6 +92,7 @@ class Watching:
         self.elapsed = 0.0
         self.seen: tuple[int, str] | None = None
         self.reported = False
+        self.working = False
         self.timed_out = False
         # Set by stop, so the watcher's thread starts no command once it is asked to stop.
         self.stopping = False
@@ -169,7 +170,7 @@ class Watching:
                 self.failure = f"could not start {command_line(argv)}: {error}"
                 return
             self.process = process
-            self.busy, self.began, self.elapsed = True, time.monotonic(), 0.0
+            self.begin(time.monotonic())
         assert process.stdout is not None, f"{argv[0]} started without an output pipe; open it with stdout=PIPE"
         output = ""
         reported = False
@@ -196,6 +197,22 @@ class Watching:
                 if not self.timed_out:
                     self.unreported = unmatched(self.watcher, argv, output)
         assert process.returncode is not None, f"{argv[0]} has no exit code after wait"
+
+    def exited(self) -> bool:
+        """Whether the watcher's command has ended, so its ending is no work for a build to time."""
+        with self.lock:
+            process = self.process
+        assert process is None or process.pid > 0, f"{self.watcher['name']} holds a process with no id"
+        ended = process is not None and process.poll() is not None
+        assert not ended or self.thread is not None, f"{self.watcher['name']} ran a command with no thread to read it"
+        return ended
+
+    def begin(self, now: float) -> None:
+        """Starts the clock of a build at now, the monotonic time."""
+        assert now >= 0, f"{self.watcher['name']} began a build at {now}; the monotonic clock counts up from 0"
+        with self.lock:
+            self.busy, self.began, self.elapsed = True, now, 0.0
+        assert self.busy and self.elapsed == 0.0, f"{self.watcher['name']} began a build with {self.elapsed}s already run"
 
     def publish(self, report: Report) -> None:
         """Makes report this watcher's latest, ending the build and its clock."""
@@ -246,9 +263,9 @@ class Watching:
 
     def sample(self, now: float) -> None:
         """Takes note of the watcher's activity at now, the monotonic time. The first work seen while no build runs
-        and no timeout stands starts the clock; later work does not restart it. A build that runs as long as the
-        watcher's timeout is published once as a timeout report. A sample that a report overtook while it read is
-        dropped, since its activity is older than the report."""
+        and no timeout stands starts the clock, and so does work after a sample that showed none; later work does not
+        restart it. A build that runs as long as the watcher's timeout is published once as a timeout report. A sample
+        that a report overtook while it read is dropped, since its activity is older than the report."""
         published = self.published()
         activity = self.activity()
         timeout = seconds_of(self.watcher, "timeout", COMMAND_TIMEOUT)
@@ -264,9 +281,10 @@ class Watching:
                     command = command_line(self.watcher["argv"])
                     self.publish(timed_out_report(self.watcher, command, TimedOut(command, timeout, "")))
                     self.timed_out = True
-            elif worked and not self.reported and not self.timed_out:
-                self.busy, self.began, self.elapsed = True, now, 0.0
+            elif worked and not self.reported and not (self.timed_out and self.working) and not self.exited():
+                self.begin(now)
             self.reported = False
+            self.working = worked
         assert self.elapsed >= 0, f"{self.watcher['name']} has run a build for {self.elapsed}s; count up from 0"
 
     def stop(self) -> None:

@@ -135,6 +135,18 @@ class DaemonClockTests(unittest.TestCase):
         """Waits as a client's request does, from now, until watcher settles or the wait's bound passes."""
         daemon.Daemon(self.project, self.data).wait_until_settled([watcher], time.monotonic())
 
+    def sampled(self, steps: list[tuple[float, bool]]) -> Watching:
+        """A watcher with a two second timeout, begun at 0, after a sample at each time, with output at those marked."""
+        watcher = {"name": "fixture", "argv": ["fixture"], "summary": "^RESULT:.*$", "failed": "FAIL", "timeout": 2}
+        watching = Watching(watcher, self.project)
+        chunks = [0]
+        watching.activity = lambda: (chunks[0], "")
+        watching.begin(0.0)
+        for now, output in steps:
+            chunks[0] += output
+            watching.sample(now)
+        return watching
+
     def process_seconds(self) -> float:
         """The CPU time this process has used, as Python counts it."""
         return time.process_time()
@@ -232,6 +244,14 @@ class DaemonClockTests(unittest.TestCase):
         clock = cpu_clock(str(os.getpid()), "00:00:00")
         self.assertRegex(clock, r"^\d+\.\d\d$")
         self.assertLess(abs(float(clock) - self.process_seconds()), CPU_TOLERANCE)
+
+    def test_a_second_hang_after_a_quiet_gap_publishes_a_second_timeout(self) -> None:
+        watching = self.sampled([(0.0, False), (1.0, False), (2.0, False), (3.0, False), (4.0, True), (5.0, False), (6.0, False)])
+        self.assertEqual((watching.published(), watching.has_timed_out()), (2, True))
+
+    def test_a_hang_that_keeps_printing_publishes_one_timeout(self) -> None:
+        watching = self.sampled([(0.0, False), *[(float(second), True) for second in range(1, 11)]])
+        self.assertEqual((watching.published(), watching.has_timed_out()), (1, True))
 
     def test_one_tick_of_polling_is_not_work_but_output_or_a_process_or_real_cpu_is(self) -> None:
         idle = (3, "100 0:01.00 101 0:00.00")
