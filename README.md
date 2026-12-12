@@ -104,7 +104,9 @@ An entry names its marker file, its command, optionally a command that runs the 
 Optionally: `language`, to make it an alternative to the entries before it with the same one; `requires`, an executable that must be on `PATH`; `result`, the line to show when the build's result comes before the line that closes its report; and `failure`, a pattern matching each failing test, named by every group that matched, joined by a space.
 An entry with no watch command may leave out the summary and be read by its exit code.
 Patterns are JavaScript regexes, written as JSON strings.
-Codex, OpenCode, and Pi keep each watch command running in one daemon per project, after its full suite when it has one, which starts again any that exits, and reads their reports once every watcher has been inactive for a second, with no output and no change in its processes or their CPU time, so each report covers the files as they were when the hook asked; one still working when its `timeout` passes reports `timeout`, as a check run directly does.
+Codex, OpenCode, and Pi keep each watch command running in one daemon per project, after its full suite when it has one, which starts again any that exits, and reads their reports once every watcher has been inactive for a second, with no output and no change in its processes or their CPU time, so each report covers the files as they were when the hook asked.
+A watcher's `timeout` counts from the first work the daemon sees while no build runs, and a change during the build does not restart it.
+When it passes, the daemon publishes `timeout` once as a build, which every client reads until a real build replaces it.
 
 ## Per-project override
 

@@ -70,3 +70,18 @@ def eventually(read, done, seconds: float = 10.0):
         value = read()
     assert done(value), f"{value!r} was returned before it was done"
     return value
+
+
+def pause(seconds: float) -> None:
+    """Waits seconds, for a test that must see that nothing happens in that time."""
+    assert seconds > 0, f"waiting {seconds}s is no wait; give a positive time"
+    time.sleep(seconds)
+
+
+def timed(call):
+    """What call() returns, and how many seconds it took."""
+    started = time.monotonic()
+    value = call()
+    seconds = time.monotonic() - started
+    assert seconds >= 0, f"the call took {seconds}s; the monotonic clock counts up"
+    return value, seconds

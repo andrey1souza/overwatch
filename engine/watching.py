@@ -10,13 +10,47 @@ import signal
 from pathlib import Path
 import subprocess
 import threading
+import time
 
-from discovery import Watcher, subproject
+from discovery import Watcher, seconds_of, subproject
 from reading import command_line, last_build, read_report
 from records import Report
-from running import TERMINATE_GRACE, signal_session, unmatched
+from running import COMMAND_TIMEOUT, TERMINATE_GRACE, TimedOut, signal_session, timed_out_report, unmatched
 
 READ_CHUNK = 65_536
+WORK_CPU_SECONDS = 0.1
+SECONDS_PER_DAY = 86_400
+
+
+def cpu_seconds(clock: str) -> float:
+    """The CPU time ps prints as clock, as [DD-][[HH:]MM:]SS[.cc], in seconds."""
+    days, _, rest = clock.rpartition("-")
+    assert rest, f"ps printed CPU time {clock!r}; it prints at least the seconds"
+    seconds = 0.0
+    for part in rest.split(":"):
+        seconds = seconds * 60 + float(part)
+    assert seconds >= 0, f"ps printed CPU time {clock!r}; it counts up from 0"
+    return seconds + (int(days) * SECONDS_PER_DAY if days else 0)
+
+
+def processes_of(listing: str) -> dict[str, float]:
+    """Each process id in listing, as activity words it, with the CPU time it has used."""
+    words = listing.split()
+    assert len(words) % 2 == 0, f"ps listed {listing!r}; it prints a process id and a CPU time for each process"
+    assert len(set(words[0::2])) == len(words) // 2, f"ps listed a process twice in {listing!r}"
+    return {pid: cpu_seconds(clock) for pid, clock in zip(words[0::2], words[1::2])}
+
+
+def is_work(before: tuple[int, str] | None, after: tuple[int, str]) -> bool:
+    """Whether the activity after shows the watcher at work since before: it printed, started or ended a process, or
+    its processes gained WORK_CPU_SECONDS of CPU time."""
+    assert after[0] >= 0, f"the watcher printed {after[0]} chunks; count up from 0"
+    assert before is None or before[0] <= after[0], f"the watcher's chunks went from {before[0]} to {after[0]}; count up"
+    if before is None:
+        return False
+    started, ended = processes_of(before[1]), processes_of(after[1])
+    gained = sum(max(0.0, used - started[pid]) for pid, used in ended.items() if pid in started)
+    return after[0] != before[0] or started.keys() != ended.keys() or gained >= WORK_CPU_SECONDS
 
 
 class Watching:
@@ -36,9 +70,15 @@ class Watching:
         # Why the watcher's command exited with no report, said as the direct run says it; None while it runs or reported.
         self.unreported: str | None = None
         self.thread: threading.Thread | None = None
+        self.busy = False
+        self.began = 0.0
+        self.elapsed = 0.0
+        self.seen: tuple[int, str] | None = None
+        self.reported = False
+        self.timed_out = False
         # Set by stop, so the watcher's thread starts no command once it is asked to stop.
         self.stopping = False
-        self.lock = threading.Lock()
+        self.lock = threading.RLock()
         assert self.cwd.is_dir(), f"{watcher['name']} runs in {self.cwd}, which is not a directory"
         assert watcher.get("argv") or watcher.get("baseline"), f"{watcher['name']} has no command; find_watchers gives each one"
 
@@ -65,6 +105,7 @@ class Watching:
             self.report = None
             self.failure = None
             self.unreported = None
+            self.timed_out = False
             self.stopping = False
         self.thread = threading.Thread(target=self.run if first else lambda: self.follow(list(argv)), daemon=True)
         self.thread.start()
@@ -111,6 +152,7 @@ class Watching:
                 self.failure = f"could not start {command_line(argv)}: {error}"
                 return
             self.process = process
+            self.busy, self.began, self.elapsed = True, time.monotonic(), 0.0
         assert process.stdout is not None, f"{argv[0]} started without an output pipe; open it with stdout=PIPE"
         output = ""
         reported = False
@@ -127,6 +169,8 @@ class Watching:
         code = process.wait()
         # A watch command that exits is run again, so each run closes its pipe rather than leaving it to the collector.
         process.stdout.close()
+        with self.lock:
+            self.busy = False
         ended = read_report(self.watcher, output, None if reported else code)
         if ended is not None:
             self.publish(ended)
@@ -136,11 +180,12 @@ class Watching:
         assert process.returncode is not None, f"{argv[0]} has no exit code after wait"
 
     def publish(self, report: Report) -> None:
-        """Makes report this watcher's latest."""
+        """Makes report this watcher's latest, ending the build and its clock."""
         assert report.name == self.watcher["name"], f"{report.name} was published as {self.watcher['name']}'s report"
         with self.lock:
             self.report = report
             self.generation += 1
+            self.busy, self.reported, self.timed_out = False, True, False
         assert self.report is report, f"{self.watcher['name']} did not keep the report just published"
 
     def published(self) -> int:
@@ -159,6 +204,14 @@ class Watching:
         assert report is None or report.name == self.watcher["name"], f"{self.watcher['name']} holds {report.name}'s report"
         return report
 
+    def has_timed_out(self) -> bool:
+        """Whether this watcher's latest report is the timeout the daemon published, which a build replaces."""
+        with self.lock:
+            timed_out = self.timed_out
+        assert isinstance(timed_out, bool), f"{self.watcher['name']} holds {timed_out!r} for whether it timed out"
+        assert not timed_out or self.latest() is not None, f"{self.watcher['name']} timed out with no report published"
+        return timed_out
+
     def activity(self) -> tuple[int, str]:
         """What changes while this watcher works: the output it has printed, and each process its running command
         started with the CPU time each has used; the same twice over means it did nothing in between."""
@@ -171,6 +224,31 @@ class Watching:
         processes = " ".join(sorted(table.split("\n")))
         assert running or processes == "", f"{self.watcher['name']} lists processes {processes!r} with no command running"
         return chunks, processes
+
+    def sample(self, now: float) -> None:
+        """Takes note of the watcher's activity at now, the monotonic time. The first work seen while no build runs
+        and no timeout stands starts the clock; later work does not restart it. A build that runs as long as the
+        watcher's timeout is published once as a timeout report. A sample that a report overtook while it read is
+        dropped, since its activity is older than the report."""
+        published = self.published()
+        activity = self.activity()
+        timeout = seconds_of(self.watcher, "timeout", COMMAND_TIMEOUT)
+        assert timeout > 0, f"{self.watcher['name']} has timeout {timeout}; give the seconds a build may run"
+        with self.lock:
+            if self.generation != published:
+                return
+            worked = is_work(self.seen, activity)
+            self.seen = activity
+            if self.busy:
+                self.elapsed = now - self.began
+                if self.elapsed >= timeout:
+                    command = command_line(self.watcher["argv"])
+                    self.publish(timed_out_report(self.watcher, command, TimedOut(command, timeout, "")))
+                    self.timed_out = True
+            elif worked and not self.reported and not self.timed_out:
+                self.busy, self.began, self.elapsed = True, now, 0.0
+            self.reported = False
+        assert self.elapsed >= 0, f"{self.watcher['name']} has run a build for {self.elapsed}s; count up from 0"
 
     def stop(self) -> None:
         """Ends the command running now, and every process it started, which share its session, then waits for the
