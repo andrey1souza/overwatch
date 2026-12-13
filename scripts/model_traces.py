@@ -38,6 +38,7 @@ CASES = [
     ('a change that starts no check leaves a green result', [[], []], 'Build Read Outside Absorb Flush'),
     ('an edit that starts no check keeps a failing result', [['a'], ['a']], 'Build Read Start Edit Absorb Flush Complete'),
     ('outside change after a read edit does not wake', [[], [], ['a']], 'Build Read Start Edit Quiet Complete Build Read Flush Outside Quiet Build Read Flush'),
+    ('a repeated read keeps the wake of a held failure', [['b'], ['b'], ['b']], 'Start Edit Build@0 Complete Quiet Read Build Read Flush'),
 ]
 
 

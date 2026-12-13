@@ -115,9 +115,10 @@ The first result is the baseline unless the session has edited since the
 commit, as another process's changes are inherited like the commit itself; after
 a session edit the baseline is empty, so no failure the edit may hold is absorbed.
 A recovery can cancel a failure message that has not yet been delivered.
+A later result with the same failures changes nothing, so a held message keeps its wakeup.
 *)
 Queue(signature, message) ==
-    IF told = signature /\ ~outbox.held
+    IF told = signature
     THEN UNCHANGED <<outbox, told, flush>>
     ELSE /\ told' = signature /\ outbox' = message /\ flush' = TRUE
 
