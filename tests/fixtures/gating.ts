@@ -181,5 +181,6 @@ export function gatingProject(on: On, options: ProjectOptions = {}) {
   const setReport = (report: string) => { zanity.output = report; daemon.reportLater(zanity) }
   const setZigReport = (report: string) => { zig.output = report; daemon.reportLater(zig) }
   const repair = () => setReport(ZANITY_CLEAN)
-  return { clock, calls, prompts, events: daemon.events, setReport, setZigReport, repair }
+  const tell = (output: Record<string, unknown>) => { daemon.output = output; daemon.generation += 1 }
+  return { clock, calls, prompts, events: daemon.events, setReport, setZigReport, repair, tell }
 }

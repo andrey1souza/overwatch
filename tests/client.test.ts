@@ -118,3 +118,29 @@ test('an ended session stops following its daemon', async ($, on) => {
   expect(follows).toBeGreaterThan(0)
   expect(asked.filter(body => body.op === 'follow').length).toBe(follows)
 })
+
+const FAILURE_SIGNATURE = '["zig","a"]'
+const NOTICE = { hookSpecificOutput: { hookEventName: 'Follow', additionalContext: 'overwatch: a notice' }, overwatch: { status: 'overwatch: passing', guarded: false, waking: false, signature: null } }
+const WAKING_FAILURE = { hookSpecificOutput: { hookEventName: 'Follow', additionalContext: 'overwatch: zig fails' }, overwatch: { status: 'overwatch: zig failing', guarded: true, waking: true, signature: FAILURE_SIGNATURE } }
+const REPEATED_FAILURE = { overwatch: { status: 'overwatch: zig failing', guarded: true, waking: false, signature: FAILURE_SIGNATURE } }
+
+test('a waking failure held for the next turn keeps its wakeup when a later result repeats it', async ($, on) => {
+  const { clock, prompts, repair, tell } = gatingProject(on)
+  repair()
+  await $.session.start(start)
+  await clock.advance(2000)
+  await $.turn.start({ text: 'work', turnId: 't1' })
+  tell(NOTICE)
+  await clock.advance(1000)
+  tell(WAKING_FAILURE)
+  await clock.advance(1000)
+  tell(REPEATED_FAILURE)
+  await clock.advance(1000)
+  expect(prompts).toEqual([])
+  await $.turn.complete(ended)
+  await clock.advance(1000)
+  expect(prompts).toEqual([expect.stringContaining('overwatch: zig fails')])
+  const ending = $.session.end({ reason: 'prompt_input_exit', sessionId: 's1', resume: { id: 's1' } })
+  await clock.advance(1000)
+  await ending
+})
