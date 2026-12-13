@@ -159,11 +159,12 @@ def reader_steps(trace: dict):
     for index, action in enumerate(trace['events'], 1):
         if action in ('Edit', 'Move', 'Outside'):
             version += 1
-        if action in ('Build', 'Partial', 'PartialSummary'):
-            text = build_output(trace['truth'][version])
+        built, _, stale = action.partition('@')
+        if built in ('Build', 'Partial', 'PartialSummary'):
+            text = build_output(trace['truth'][int(stale) if stale else version])
             body, summary = text.split('Build Summary:', 1)
-            pending += body if action == 'Partial' else body + 'Build Summary:' if action == 'PartialSummary' else summary if partial == 'PartialSummary' else ('Build Summary:' + summary if partial else text)
-            partial = '' if action == 'Build' else action
+            pending += body if built == 'Partial' else body + 'Build Summary:' if built == 'PartialSummary' else summary if partial == 'PartialSummary' else ('Build Summary:' + summary if partial else text)
+            partial = '' if built == 'Build' else built
         if action in ('Read', 'Poll'):
             lines = pending[:pending.rfind('\n') + 1]
             report = read_report(ZIG, lines)
