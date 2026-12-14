@@ -409,10 +409,10 @@ def next_reports(project: Path, root: Path, since: int, wait: float) -> tuple[in
     return generation, reports
 
 
-def connect(cwd: Path, root: Path) -> dict[str, str]:
+def project_link(cwd: Path, root: Path) -> dict[str, str]:
     """The git repository holding cwd and the socket its daemon answers on, once one is running there, started when
     none was; nothing outside a repository, which overwatch does not check."""
-    assert cwd.is_absolute() and root.is_absolute(), f"connect was given {cwd} and data directory {root}; resolve both"
+    assert cwd.is_absolute() and root.is_absolute(), f"project_link was given {cwd} and data directory {root}; resolve both"
     project = repository_of(cwd)
     if project is None:
         return {}
@@ -434,7 +434,7 @@ def main() -> None:
     if args.action == "connect":
         # Every problem is printed as the daemon replies with one, so the host that asked can tell the user.
         try:
-            print(json.dumps(connect(args.project.resolve(), Path(data_root(args.data or os.environ.get("PLUGIN_DATA"))))))
+            print(json.dumps(project_link(args.project.resolve(), Path(data_root(args.data or os.environ.get("PLUGIN_DATA"))))))
         except ConfigurationError as error:
             print(json.dumps({"error": str(error)}))
         return

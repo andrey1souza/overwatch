@@ -1,29 +1,24 @@
 /**
  * Overwatch's shared checker for the in-process agent integrations. Each event goes to the project's watcher
  * daemon, engine/daemon.py, over its Unix socket, and the daemon answers it as engine/engine.py would, so every
- * integration reports exactly what the engine does. The first event of a project with no daemon starts one.
+ * integration reports exactly what the engine does. Each project is connected to once, as the Claude client does,
+ * through engine/daemon.py's connect, which finds the project and its socket and starts a daemon when none runs.
  *
  * Copyright (c) 2026 benomahony. SPDX-License-Identifier: MIT
  */
 import assert from "node:assert/strict"
-import { execFile, spawn } from "node:child_process"
-import { createHash } from "node:crypto"
-import { mkdirSync, realpathSync, statSync } from "node:fs"
+import { execFile } from "node:child_process"
+import { realpathSync } from "node:fs"
 import { createConnection } from "node:net"
-import { homedir } from "node:os"
-import { isAbsolute, join } from "node:path"
-import { setTimeout as delay } from "node:timers/promises"
+import { isAbsolute } from "node:path"
 import { fileURLToPath } from "node:url"
 
 const DAEMON = fileURLToPath(new URL("./daemon.py", import.meta.url))
 const TIMEOUT_MS = 550_000
-// How long a client waits for a daemon it started to answer, and how often it tries the socket meanwhile, as
-// engine/daemon.py's START_SECONDS and TICK_SECONDS say.
-const START_MS = 10_000
-const TICK_MS = 200
-const GIT_TIMEOUT_MS = 10_000
-// A Unix socket's address holds about a hundred bytes on macOS.
-const SOCKET_BYTES = 104
+// How long connecting may take, starting the daemon included, as hooks/daemon.ts allows.
+const CONNECT_MS = 30_000
+// The project and socket each directory, in each data directory, was last connected to.
+const LINKS = new Map()
 
 /**
  * The fields of a harness event the checker reads, and only those, each checked: the event's name and the project
@@ -60,42 +55,30 @@ function told(problem) {
 }
 
 /**
- * The directory overwatch keeps its state and daemon sockets in, made when missing: given, the PLUGIN_DATA the
- * agent host passes, else ~/.cache/overwatch, as engine/sessions.py's data_root resolves it. A relative one, or one
- * another user owns or can write, is a SetupProblem, since a socket planted there could answer for overwatch.
+ * The project holding cwd and the socket its daemon answers on, as engine/daemon.py's connect names them once a
+ * daemon runs there, started when none was; undefined outside a git repository, which overwatch does not check. It
+ * runs the python3 on where.env's PATH, with where.env as its environment and where.data, when given, as its data
+ * directory; a problem in overwatch's setup that connect reports is a SetupProblem.
  */
-function dataRoot(given) {
-  assert(given === undefined || typeof given === "string", `PLUGIN_DATA is ${typeof given}; the environment holds text`)
-  if (given && !isAbsolute(given))
-    throw new SetupProblem(`PLUGIN_DATA is ${JSON.stringify(given)}, not an absolute path; set it to the plugin's data directory`)
-  const chosen = given || join(homedir(), ".cache", "overwatch")
-  mkdirSync(chosen, { recursive: true, mode: 0o700 })
-  const root = realpathSync(chosen)
-  const status = statSync(root)
-  if (status.uid !== process.getuid() || (status.mode & 0o022) !== 0)
-    throw new SetupProblem(`data directory ${root} is owned or writable by another user; set PLUGIN_DATA to a directory only you can write`)
-  assert(isAbsolute(root) && status.isDirectory(), `data root ${root} is not an absolute directory`)
-  return root
-}
-
-/** The root of the git repository holding cwd, with its links resolved; undefined outside one. */
-function repositoryOf(cwd) {
-  assert(typeof cwd === "string" && cwd !== "", `repositoryOf was given ${String(cwd)}; pass the event's directory`)
-  assert(Number.isFinite(GIT_TIMEOUT_MS) && GIT_TIMEOUT_MS > 0, `git timeout ${GIT_TIMEOUT_MS}ms must be positive`)
-  return new Promise(resolve => {
-    execFile("git", ["rev-parse", "--show-toplevel"], { cwd, timeout: GIT_TIMEOUT_MS }, (error, stdout) => {
-      resolve(error ? undefined : realpathSync(stdout.trim()))
+function connected(cwd, where) {
+  assert(typeof cwd === "string" && cwd !== "", `connected was given ${String(cwd)}; pass the event's directory`)
+  assert(where.data === undefined || typeof where.data === "string", `the data directory is ${typeof where.data}; the environment holds text`)
+  const argv = [DAEMON, "connect", cwd, ...(where.data ? ["--data", where.data] : [])]
+  return new Promise((resolve, reject) => {
+    execFile("python3", argv, { env: where.env, encoding: "utf8", timeout: CONNECT_MS }, (error, stdout, stderr) => {
+      if (error) return reject(new SetupProblem(`python3 ${argv.join(" ")} failed: ${(stderr || error.message).trim()}`))
+      let found
+      try {
+        found = JSON.parse(stdout)
+      } catch (problem) {
+        return reject(new SetupProblem(`python3 ${DAEMON} connect printed ${JSON.stringify(stdout)}, not JSON: ${problem.message}`))
+      }
+      if (typeof found?.error === "string") return reject(new SetupProblem(found.error))
+      if (found?.project === undefined) return resolve(undefined)
+      assert(isAbsolute(found.project) && isAbsolute(found.socket ?? ""), `daemon.py connect named ${stdout.trim()}; it names absolute paths`)
+      resolve({ project: found.project, socket: found.socket })
     })
   })
-}
-
-/** Where the daemon for project listens in root, named as engine/daemon.py's socket_path names it. */
-function socketPath(project, root) {
-  assert(isAbsolute(project) && isAbsolute(root), `project ${project} or data directory ${root} is relative; resolve both`)
-  const digest = createHash("sha256").update(project, "utf8").digest("hex").slice(0, 20)
-  const path = join(root, `daemon-${digest}.sock`)
-  assert(Buffer.byteLength(path) < SOCKET_BYTES, `daemon socket ${path} is too long for a Unix socket address; use a shorter data directory`)
-  return path
 }
 
 /** The first line of text, a daemon's reply, as the JSON object it holds; throws naming path when it holds none. */
@@ -147,32 +130,22 @@ function exchange(path, request, timeout) {
 }
 
 /**
- * Starts a daemon for project in a session of its own, with the python3 on PATH and the agent's environment, so it
- * outlives this process, which does not wait for it.
+ * The reply of the daemon for event's directory to event, with the project it checks, connecting when the directory
+ * has no link yet or its daemon has stopped since; undefined outside a git repository.
  */
-function startDaemon(project, root) {
-  assert(isAbsolute(project) && isAbsolute(root), `cannot start a daemon for ${project} with data in ${root}; resolve both`)
-  assert(DAEMON.endsWith("daemon.py"), `the daemon is ${DAEMON}, not engine/daemon.py; resolve it beside this file`)
-  const child = spawn("python3", [DAEMON, "serve", project, "--data", root], { detached: true, stdio: "ignore", env: process.env })
-  child.on("error", error => console.error(`overwatch: could not start the daemon for ${project}: ${error.message}`))
-  child.unref()
-}
-
-/**
- * The reply of project's daemon to request, starting one when none answers, as engine/daemon.py's ask does; a
- * SetupProblem when none answers within START_MS of starting it.
- */
-async function ask(project, root, request, timeout) {
-  assert(typeof request?.op === "string" && typeof request.event === "object", `ask was given ${JSON.stringify(request)}; send the daemon an event`)
-  const path = socketPath(project, root)
-  assert(path.startsWith(root), `daemon socket ${path} is outside ${root}`)
-  for (let waited = -TICK_MS; waited <= START_MS; waited += TICK_MS) {
-    const reply = await exchange(path, request, timeout)
-    if (reply !== undefined) return reply
-    if (waited < 0) startDaemon(project, root)
-    await delay(TICK_MS)
+async function ask(event, where, timeout) {
+  assert(typeof event?.cwd === "string" && typeof event.hook_event_name === "string", `ask was given ${JSON.stringify(event)}; send the daemon an event`)
+  assert(Number.isFinite(timeout) && timeout > 0, `timeout ${timeout}ms must be a positive number; pass it in milliseconds`)
+  const key = `${where.data ?? ""}\0${event.cwd}`
+  for (const fresh of [false, true]) {
+    const link = !fresh && LINKS.has(key) ? LINKS.get(key) : await connected(event.cwd, where)
+    if (link === undefined) return undefined
+    LINKS.set(key, link)
+    const reply = await exchange(link.socket, { op: "event", event: { ...event, cwd: realpathSync(event.cwd) } }, timeout)
+    if (reply !== undefined) return { project: link.project, reply }
   }
-  throw new SetupProblem(`no overwatch daemon answered at ${path} within ${START_MS / 1000}s; run ${DAEMON} serve ${project} to see why`)
+  LINKS.delete(key)
+  throw new SetupProblem(`no overwatch daemon answered for ${event.cwd} just after daemon.py connect started one; run ${DAEMON} connect ${event.cwd} to see why`)
 }
 
 /** The hook output in reply, project's daemon's answer to an event, or the SetupProblem it gave instead. */
@@ -187,29 +160,51 @@ function outputOf(reply, project) {
 }
 
 /**
- * Runs overwatch's checker on one harness event and resolves to its hook output. Private to this module, which
- * calls it only through serialChecker. The project's daemon answers the event; an event outside any git repository,
- * which overwatch does not check, gets no answer, and a problem in overwatch's setup is told as a system message.
+ * Runs overwatch's checker on one harness event and resolves to its hook output, with the daemon's data directory
+ * and environment where says: the data directory, or undefined for ~/.cache/overwatch, and the environment its
+ * daemon starts with. The project's daemon answers the event; an event outside any git repository, which overwatch
+ * does not check, gets no answer, and a problem in overwatch's setup is told as a system message.
  */
-async function runCheck(payload, timeout = TIMEOUT_MS) {
+async function checkIn(where, payload, timeout) {
+  assert(where !== null && typeof where === "object" && typeof where.env === "object", `checkIn was given ${String(where)}; give it data and env`)
   const event = checkedPayload(payload)
   assert(Number.isFinite(timeout) && timeout > 0, `timeout ${timeout}ms must be a positive number; pass it in milliseconds`)
-  const project = await repositoryOf(event.cwd)
-  const output = project === undefined ? {} : await answered(event, project, timeout)
+  const output = await answered(event, where, timeout)
   assert(output !== null && typeof output === "object", `the ${event.hook_event_name} event was answered with ${String(output)}; give hook output`)
   return output
 }
 
 /**
- * The hook output project's daemon gives event, which comes from inside project, or the system message for the
- * problem in overwatch's setup that stopped it.
+ * The checker as an agent host runs it, with the daemon's data directory from the PLUGIN_DATA the host passes and
+ * the host's own environment, each read when the event comes. Private to this module, which calls it only through
+ * serialChecker.
  */
-async function answered(event, project, timeout) {
-  assert(isAbsolute(project), `answered was given project ${project}; pass the repository root git named`)
+function runCheck(payload, timeout = TIMEOUT_MS) {
+  assert(payload !== undefined, "runCheck was given no event; pass the harness event")
+  assert(process.env !== null && typeof process.env === "object", `process.env is ${String(process.env)}, not an object; the daemon starts with this process's environment`)
+  return checkIn({ data: process.env.PLUGIN_DATA, env: process.env }, payload, timeout)
+}
+
+/**
+ * A check for serialChecker whose daemon keeps its state and socket in data and starts with env, whatever this
+ * process's own environment says, so several checkers can run side by side in one process.
+ */
+export function daemonCheck({ data, env }) {
+  assert(typeof data === "string" && isAbsolute(data), `daemonCheck was given the data directory ${String(data)}; pass an absolute path`)
+  assert(env !== null && typeof env === "object" && typeof env.PATH === "string", `daemonCheck was given an environment with no PATH; python3 is found on it`)
+  return payload => checkIn({ data, env }, payload, TIMEOUT_MS)
+}
+
+/**
+ * The hook output the daemon for event's directory gives event, nothing outside a git repository, or the system
+ * message for the problem in overwatch's setup that stopped it.
+ */
+async function answered(event, where, timeout) {
   assert(typeof event.cwd === "string", `the ${event.hook_event_name} event has no cwd; check it before answering`)
+  assert(typeof where?.env === "object", `answered was given ${String(where)}; give it data and env`)
   try {
-    const request = { op: "event", event: { ...event, cwd: realpathSync(event.cwd) } }
-    return outputOf(await ask(project, dataRoot(process.env.PLUGIN_DATA), request, timeout), project)
+    const asked = await ask(event, where, timeout)
+    return asked === undefined ? {} : outputOf(asked.reply, asked.project)
   } catch (problem) {
     if (problem instanceof SetupProblem) return told(problem)
     throw problem

@@ -9,20 +9,21 @@ import test from "node:test"
 import { execFileSync } from "node:child_process"
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { serialChecker } from "../engine/check.js"
+import { daemonCheck, serialChecker } from "../engine/check.js"
 import { stopDaemons } from "./fixtures/daemons.mjs"
 
 /**
- * A git project whose only watcher is a full suite that writes the process id of whatever started it to parent and
- * passes, and a short private data directory, since the daemon's Unix socket lives in it. Both go when t ends, after
+ * A git project whose only watcher is a full suite that writes the process id of whatever started it to parent, and
+ * the OVERWATCH_INJECTED its environment holds to injected, and passes, and a short private data directory, since the daemon's Unix socket lives in it. Both go when t ends, after
  * the daemons serving the data directory stop.
  */
 function project(t) {
   const root = realpathSync(mkdtempSync(join("/tmp", "ow-check-")))
-  const directory = join(root, "project"), data = join(root, "data"), parent = join(root, "parent.pid")
+  const directory = join(root, "project"), data = join(root, "data"), parent = join(root, "parent.pid"), injected = join(root, "injected")
   execFileSync("git", ["init", "-q", directory])
   mkdirSync(data, { mode: 0o700 })
-  const suite = `import os\nopen(${JSON.stringify(parent)}, "w").write(str(os.getppid()))\nprint("RESULT: PASS", flush=True)\n`
+  const suite = `import os\nopen(${JSON.stringify(parent)}, "w").write(str(os.getppid()))\n`
+    + `open(${JSON.stringify(injected)}, "w").write(os.environ.get("OVERWATCH_INJECTED", ""))\nprint("RESULT: PASS", flush=True)\n`
   writeFileSync(join(directory, ".overwatch.json"), JSON.stringify({
     name: "fixture", baseline: ["python3", "-c", suite], summary: "^RESULT:.*$", failed: "FAIL",
     watchers: { zanity: { enabled: false }, git: { enabled: false } },
@@ -37,7 +38,7 @@ function project(t) {
   })
   assert(existsSync(join(directory, ".git")), `git init made no repository in ${directory}`)
   assert(readdirSync(data).length === 0, `data directory ${data} does not start empty`)
-  return { root, directory, data, parent }
+  return { root, directory, data, parent, injected }
 }
 
 /** The process id of whatever started the project's suite, which wrote it to parent when it ran. */
@@ -46,6 +47,14 @@ function checkParent(parent) {
   const pid = Number(readFileSync(parent, "utf8"))
   assert(pid > 0, `${parent} names no process`)
   return pid
+}
+
+/** The OVERWATCH_INJECTED the project's suite found in its environment, which it wrote to injected when it ran. */
+function suiteSaw(injected) {
+  assert(existsSync(injected), `the suite never wrote ${injected}; no check ran`)
+  const seen = readFileSync(injected, "utf8")
+  assert(!seen.includes("\n"), `${injected} holds ${JSON.stringify(seen)}, more than the one value the suite writes`)
+  return seen
 }
 
 /** Makes the project's .overwatch.json something no JSON reader can read, as a half-saved edit would. */
@@ -70,6 +79,23 @@ test("the checker hands each event to the project's daemon, which runs its check
   assert.equal(output.systemMessage, undefined)
   assert.equal(checkParent(parent), daemonPid(data))
   assert.notEqual(daemonPid(data), process.pid)
+})
+
+test("a check given its own data directory and environment starts its daemon with them, not the process's", async t => {
+  // Its own temporary directory, whose daemon stops before project's cleanup takes the project away.
+  const own = realpathSync(mkdtempSync(join("/tmp", "ow-own-")))
+  t.after(async () => {
+    await stopDaemons(own)
+    rmSync(own, { recursive: true, force: true })
+  })
+  const { directory, data, injected } = project(t)
+  assert.equal(process.env.OVERWATCH_INJECTED, undefined, "the test's own environment must not hold the variable it injects")
+  const check = serialChecker(daemonCheck({ data: own, env: { ...process.env, OVERWATCH_INJECTED: "given" } }))
+  const output = await check({ hook_event_name: "SessionStart", session_id: "s1", cwd: directory })
+  assert.equal(output.systemMessage, undefined)
+  assert.equal(suiteSaw(injected), "given", "the daemon's suite ran without the environment the check was given")
+  assert(daemonPid(own) > 0, `no daemon holds a lock in the data directory ${own} the check was given`)
+  assert.deepEqual(readdirSync(data), [], `the daemon used PLUGIN_DATA ${data} instead of the data directory it was given`)
 })
 
 test("an event from outside any git repository gets no answer and starts no daemon", async t => {
