@@ -69,7 +69,7 @@ MODEL_TIMEOUT = 2
 WATCHER_FIELDS = ('busy', 'elapsed', 'produced')
 # A build of an older version than head is named for it, so a replay builds that version without re-deriving `from`.
 STALE_BUILDS = [f'Build@{version}' for version in range(MAX_EDITS)]
-EXPLORED_EVENTS = {'Start', 'Edit', 'Outside', 'Move', 'Quiet', 'Absorb', 'Tick', 'Timeout', 'Build', *STALE_BUILDS, 'Read', 'Flush', 'Complete'}
+EXPLORED_EVENTS = {'Start', 'Edit', 'Outside', 'Move', 'Quiet', 'Absorb', 'Tick', 'Timeout', 'Build', 'Chatter', *STALE_BUILDS, 'Read', 'Flush', 'Complete'}
 
 
 def tla_set(names: set[str]) -> str:
@@ -99,6 +99,7 @@ Action == CASE Event = "Start" -> TurnStarts
             [] Event = "Outside" -> OutsideEdit
             [] Event = "Move" -> HeadMoves
             [] Event = "Quiet" -> QuietElapses
+            [] Event = "Chatter" -> Chatter
             [] Event = "Absorb" -> Absorb
             [] Event = "Build" -> RunEnds /\ pending'[Len(pending')].at = head
 STALE
@@ -142,13 +143,14 @@ Step(e) == CASE e = "Start" -> TurnStarts
              [] e = "Outside" -> OutsideEdit
              [] e = "Move" -> HeadMoves
              [] e = "Quiet" -> QuietElapses
+             [] e = "Chatter" -> Chatter
              [] e = "Absorb" -> Absorb
              [] e = "Tick" -> Tick
              [] e = "Timeout" -> TimesOut
              [] e = "Read" -> ReadResults
              [] e = "Flush" -> Flush
              [] e = "Complete" -> TurnCompletes
-Named == {"Start", "Edit", "Outside", "Move", "Quiet", "Absorb", "Tick", "Timeout", "Read", "Flush", "Complete"}
+Named == {"Start", "Edit", "Outside", "Move", "Quiet", "Chatter", "Absorb", "Tick", "Timeout", "Read", "Flush", "Complete"}
 ExploreInit == Init /\ history = <<>>
 ExploreNext == \/ \E e \in Named : Step(e) /\ history' = Append(history, e)
                \/ Built(head) /\ history' = Append(history, "Build")

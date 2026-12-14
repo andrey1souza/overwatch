@@ -56,6 +56,8 @@ The model's `Absorb` ends its quiet period when a baseline exists and the latest
 The daemon sees a started check only as output or CPU time in the watch command's processes.
 A check that shows neither looks like a change that started no check, so the model has no such run.
 Every run the model has ends by its result or by its timeout, counted from the start of the run, whether or not it shows work.
+The daemon starts a clock only when a file has changed since the last clock began.
+The model's `Chatter` says so: output with no change behind it starts no check.
 The runtime contention tests hold a real command-hook session lock until after inspection returns.
 The model does not specify a universal wall-clock response deadline.
 

@@ -1,4 +1,4 @@
-"""The daemon counts each watcher's timeout from the launch of its watch command, or from the first work it sees after a build, whichever client asks, and publishes it once."""
+"""The daemon counts each watcher's timeout from the launch of its watch command, or from the first work it sees after a build once a file has changed, whichever client asks, and publishes it once."""
 from __future__ import annotations
 
 import json
@@ -40,6 +40,7 @@ PASS_THEN_TWO_BUILDS_OF_OUTPUT = """
     import time
     print("RESULT: PASS", flush=True)
     time.sleep(1.5)
+    open("edited.txt", "w").write("x")
     print("compiling", flush=True)
     time.sleep(1.5)
     print("compiling again", flush=True)
@@ -223,14 +224,17 @@ class WatchingClockTests(unittest.TestCase):
         daemon.Daemon(self.project, self.project).wait_until_settled([watcher], time.monotonic())
 
     def sampled(self, steps: list[tuple[float, bool]]) -> Watching:
-        """A watcher with a two second timeout, begun at 0, after a sample at each time, with output at those marked."""
+        """A watcher with a two second timeout, begun at 0, after a sample at each time, with output at those marked and
+        the project's files changed at those with a third value."""
         watcher = {"name": "fixture", "argv": ["fixture"], "summary": "^RESULT:.*$", "failed": "FAIL", "timeout": 2}
         watching = Watching(watcher, self.project)
-        chunks = [0]
+        chunks, files = [0], [0]
         watching.activity = lambda: (chunks[0], "")
+        watching.tree = lambda: str(files[0])
         watching.begin(0.0)
-        for now, output in steps:
+        for now, output, *edit in steps:
             chunks[0] += output
+            files[0] += bool(edit)
             watching.sample(now)
         return watching
 
@@ -270,10 +274,7 @@ class WatchingClockTests(unittest.TestCase):
         self.assertEqual((watching.busy, watching.elapsed, watching.published()), (True, 0.0, 0))
 
     def test_a_build_that_begins_after_a_timeout_replaces_the_timeout_as_the_report_to_wait_out(self) -> None:
-        watching = self.sampled([(PAST_TIMEOUT, False)])
-        self.assertEqual((watching.busy, watching.has_timed_out()), (False, True))
-        watching.activity = lambda: (1, "")
-        watching.sample(PAST_TIMEOUT + PAST_SAMPLE)
+        watching = self.sampled([(PAST_TIMEOUT, False), (PAST_TIMEOUT + PAST_SAMPLE, True, True)])
         self.assertEqual((watching.busy, watching.has_timed_out()), (True, False))
 
     def test_a_watcher_whose_timeout_comes_after_the_longest_timeout_does_not_break_the_wait(self) -> None:
@@ -292,8 +293,20 @@ class WatchingClockTests(unittest.TestCase):
         self.assertLess(abs(float(clock) - self.process_seconds()), CPU_TOLERANCE)
 
     def test_a_second_hang_after_a_quiet_gap_publishes_a_second_timeout(self) -> None:
-        watching = self.sampled([(0.0, False), (1.0, False), (2.0, False), (3.0, False), (4.0, True), (5.0, False), (6.0, False)])
+        watching = self.sampled([(0.0, False), (1.0, False), (2.0, False), (3.0, False), (4.0, True, True), (5.0, False), (6.0, False)])
         self.assertEqual((watching.published(), watching.has_timed_out()), (2, True))
+
+    def test_a_hang_that_prints_now_and_then_publishes_one_timeout(self) -> None:
+        watching = self.sampled([(0.0, False), (1.0, False), (2.0, False), (3.0, True), (4.0, False), (5.0, True), (6.0, False), (7.0, True)])
+        self.assertEqual(watching.published(), 1)
+
+    def test_output_after_a_report_starts_no_clock_while_the_files_stay_as_they_were(self) -> None:
+        watching = self.sampled([])
+        watching.publish(timed_out_report(watching.watcher, "fixture", TimedOut("fixture", 1, "")))
+        for second in range(1, 6):
+            watching.activity = lambda output=second: (output, "")
+            watching.sample(float(second))
+        self.assertEqual((watching.busy, watching.published()), (False, 1))
 
     def test_a_hang_that_keeps_printing_publishes_one_timeout(self) -> None:
         watching = self.sampled([(0.0, False), *[(float(second), True) for second in range(1, 11)]])

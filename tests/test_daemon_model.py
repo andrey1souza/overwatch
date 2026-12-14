@@ -16,13 +16,18 @@ TRACES = json.loads((paths.ROOT / "tests/fixtures/model-traces.json").read_text(
 WALKS = json.loads((paths.ROOT / "tests/fixtures/model-walks.json").read_text())
 MODEL_SECOND = 1.0
 TIMEOUT_SECONDS = MODEL_TIMEOUT * MODEL_SECOND + MODEL_SECOND / 2
-OUTPUT_ACTIONS = {"Partial", "PartialSummary", "Quiet"}
+OUTPUT_ACTIONS = {"Partial", "PartialSummary", "Quiet", "Chatter"}
+EDIT_ACTIONS = {"Edit", "Outside", "Move"}
 BUILD_ACTIONS = {"Build", "Build@0", "Build@1"}
 NO_STIMULUS_ACTIONS = {"Edit", "Outside", "Move", "Absorb"}
 UNOWNED_ACTIONS = {"Start", "Complete", "Flush", "Read", "Poll"}
 WATCHER = {"name": "fixture", "argv": ["fixture"], "summary": "^RESULT:.*$", "failed": "FAIL", "timeout": TIMEOUT_SECONDS}
 BUILD = Report(name="fixture", language="project", command="fixture", dir=None, summary="RESULT: PASS", failed=False,
                failures=(), environment=None, text="RESULT: PASS")
+
+
+def chatter_steps(traces: list[dict]) -> int:
+    return sum(action == "Chatter" for trace in traces for action in trace["events"])
 
 
 class WatcherReplay:
@@ -32,12 +37,17 @@ class WatcherReplay:
     def __init__(self, project: Path) -> None:
         self.watching = Watching(WATCHER, project)
         self.chunks = 0
+        self.files = 0
         self.now = 0.0
         self.watching.activity = lambda: (self.chunks, "")
+        self.watching.tree = lambda: str(self.files)
         self.watching.begin(self.now)
 
     def step(self, action: str) -> None:
-        """Gives the daemon what the model's action does to the watcher: output, a build report, or time."""
+        """Gives the daemon what the model's action does to the watcher: output, a build report, a change to the project's
+        files, or time."""
+        if action in EDIT_ACTIONS:
+            self.files += 1
         if action in OUTPUT_ACTIONS:
             self.chunks += 1
         if action in BUILD_ACTIONS:
@@ -90,6 +100,9 @@ class DaemonModelTests(unittest.TestCase):
     def test_the_clock_follows_the_models_watcher_on_every_walk(self) -> None:
         departures = self.check(WALKS, "walks")
         self.assertEqual((len(departures), departures[:10]), (0, []))
+
+    def test_the_walks_hold_output_with_no_change_behind_it_for_the_replay_to_read_as_idle(self) -> None:
+        self.assertGreater(chatter_steps(WALKS), 0, "no walk has the watcher print with no change behind it")
 
 
 if __name__ == "__main__":

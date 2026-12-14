@@ -32,7 +32,7 @@ VARIABLES
     truth, head, based, busy, start, quiet, installed,
     produced, consumed, pending, report, baseline, wasFailing,
     outbox, told, flush, turn, toldThisTurn, promptQueued, knows, elapsed, edited,
-    touched, own
+    touched, own, stamp
 
 (* Section: Owners
 
@@ -45,7 +45,7 @@ fields are these variables, of the types TypeOK gives them.
 *)
 WorldState == <<truth, head, based>>
 GhostState == <<own>>
-WatcherState == <<busy, start, quiet, installed, produced, pending, elapsed>>
+WatcherState == <<busy, start, quiet, installed, produced, pending, elapsed, stamp>>
 SessionState == <<consumed, report, baseline, wasFailing, told, edited, touched>>
 HostState == <<outbox, flush, turn, toldThisTurn, promptQueued, knows>>
 
@@ -78,6 +78,7 @@ TypeOK ==
     /\ knows \in Outcomes /\ elapsed \in 0..Timeout
     /\ edited \in BOOLEAN
     /\ touched \in BOOLEAN /\ own \subseteq Versions
+    /\ stamp \in Versions
 
 (* Section: Failure gating
 
@@ -104,7 +105,7 @@ Init ==
     /\ outbox = NoMessage /\ told = NotTold /\ flush = FALSE
     /\ turn = "idle" /\ toldThisTurn = FALSE /\ promptQueued = FALSE
     /\ knows = {} /\ elapsed = 0 /\ edited = FALSE
-    /\ touched = FALSE /\ own = {}
+    /\ touched = FALSE /\ own = {} /\ stamp = 0
 
 (* Section: Result delivery and baseline isolation
 
@@ -157,6 +158,11 @@ start. The daemon starts the clock when it starts the watch command.
 A check that the watch command starts after a change, and that shows no output,
 process or CPU time, looks like a change that started no check.
 The model has no such run.
+A watch command can print with no change behind it, as a heartbeat. Chatter is
+such output. It starts no check, so it changes nothing. It applies when no
+check runs and no change has come since the last check started.
+stamp records the version at which that check started: the watcher sees a check
+start when no check runs, and no other.
 *)
 Edit ==
     /\ turn = "running" /\ head < MaxEdits
@@ -164,14 +170,18 @@ Edit ==
     /\ touched' = TRUE /\ own' = own \cup {head + 1}
     /\ UNCHANGED <<truth, based, busy, start, installed, produced, consumed, pending,
                    report, baseline, wasFailing, outbox, told, flush, turn,
-                   toldThisTurn, promptQueued, knows, elapsed>>
+                   toldThisTurn, promptQueued, knows, elapsed, stamp>>
+
+Chatter ==
+    /\ ~busy /\ stamp = head
+    /\ UNCHANGED vars
 
 OutsideEdit ==
     /\ head < MaxEdits
     /\ head' = head + 1 /\ quiet' = TRUE
     /\ UNCHANGED <<truth, based, busy, start, installed, produced, consumed, pending,
                    report, baseline, wasFailing, outbox, told, flush, turn,
-                   toldThisTurn, promptQueued, knows, elapsed, edited, touched, own>>
+                   toldThisTurn, promptQueued, knows, elapsed, edited, touched, own, stamp>>
 
 HeadMoves ==
     /\ head < MaxEdits
@@ -181,11 +191,12 @@ HeadMoves ==
     /\ start' = IF busy THEN head + 1 ELSE start
     /\ elapsed' = elapsed
     /\ UNCHANGED <<truth, busy, installed, produced, consumed, report, wasFailing, outbox,
-                   told, flush, turn, toldThisTurn, promptQueued, knows, edited>>
+                   told, flush, turn, toldThisTurn, promptQueued, knows, edited, stamp>>
 
 QuietElapses ==
     /\ quiet /\ installed
     /\ quiet' = FALSE /\ busy' = TRUE /\ start' = head /\ elapsed' = IF busy THEN elapsed ELSE 0
+    /\ stamp' = IF ~busy THEN head ELSE stamp
     /\ UNCHANGED <<truth, head, based, installed, produced, consumed, pending,
                    report, baseline, wasFailing, outbox, told, flush, turn,
                    toldThisTurn, promptQueued, knows, edited, touched, own>>
@@ -196,14 +207,14 @@ Absorb ==
     /\ quiet' = FALSE
     /\ UNCHANGED <<truth, head, based, busy, start, installed, produced, consumed, pending,
                    report, baseline, wasFailing, outbox, told, flush, turn,
-                   toldThisTurn, promptQueued, knows, elapsed, edited, touched, own>>
+                   toldThisTurn, promptQueued, knows, elapsed, edited, touched, own, stamp>>
 
 Tick ==
     /\ busy /\ elapsed < Timeout /\ elapsed' = elapsed + 1
     /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced,
                    consumed, pending, report, baseline, wasFailing, outbox,
                    told, flush, turn, toldThisTurn, promptQueued, knows, edited,
-                   touched, own>>
+                   touched, own, stamp>>
 
 (* Completion appends a result; it does not deliver it. Partial output is a
    stuttering step at this abstraction: only a complete build enters pending. *)
@@ -219,7 +230,7 @@ Buffer(v, f) ==
     /\ busy' = FALSE /\ installed' = TRUE
     /\ UNCHANGED <<truth, head, based, start, quiet, consumed, report, baseline,
                    wasFailing, outbox, told, flush, turn, toldThisTurn, promptQueued, knows, elapsed, edited,
-                   touched, own>>
+                   touched, own, stamp>>
 
 RunEnds == busy /\ \E v \in start..head : Buffer(v, truth[v])
 TimesOut == busy /\ elapsed = Timeout /\ Buffer(start, {TimedOut})
@@ -230,7 +241,7 @@ ReadResults ==
        IN Deliver(latest.at, latest.id, latest.failures)
     /\ consumed' = produced /\ pending' = <<>> /\ edited' = FALSE
     /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced,
-                   turn, toldThisTurn, promptQueued, knows, elapsed, touched, own>>
+                   turn, toldThisTurn, promptQueued, knows, elapsed, touched, own, stamp>>
 
 (* Section: Notification delivery and turn completion
 
@@ -252,14 +263,14 @@ Flush ==
          ELSE UNCHANGED <<outbox, knows, toldThisTurn, promptQueued>>
     /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced, consumed,
                    pending, report, baseline, wasFailing, told, turn, elapsed, edited,
-                   touched, own>>
+                   touched, own, stamp>>
 
 TurnStarts ==
     /\ turn = "idle" /\ turn' = "running"
     /\ toldThisTurn' = promptQueued /\ promptQueued' = FALSE /\ flush' = TRUE
     /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced, consumed,
                    pending, report, baseline, wasFailing, outbox, told, knows, elapsed, edited,
-                   touched, own>>
+                   touched, own, stamp>>
 
 WokenTurnStarts == promptQueued /\ TurnStarts
 
@@ -271,7 +282,7 @@ TurnCompletes ==
          ELSE /\ turn' = "idle" /\ flush' = TRUE /\ UNCHANGED <<toldThisTurn, promptQueued, knows>>
     /\ UNCHANGED <<truth, head, based, busy, start, quiet, installed, produced, consumed,
                    pending, report, baseline, wasFailing, outbox, told, elapsed, edited,
-                   touched, own>>
+                   touched, own, stamp>>
 
 (* Section: Allowed executions and fairness
 
@@ -279,7 +290,7 @@ Next chooses an enabled transition. Spec permits stuttering and requires
 weak fairness for the listed progress actions; this does not impose deadlines.
 *)
 Next == Edit \/ OutsideEdit \/ HeadMoves \/ QuietElapses \/ Absorb \/ Tick \/ RunEnds \/ TimesOut
-        \/ ReadResults \/ Flush \/ TurnStarts \/ TurnCompletes
+        \/ Chatter \/ ReadResults \/ Flush \/ TurnStarts \/ TurnCompletes
 
 Spec ==
     /\ Init /\ [][Next]_vars
