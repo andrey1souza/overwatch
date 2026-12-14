@@ -21,6 +21,7 @@ TICK_SECONDS = 0.2
 GIT_TIMEOUT = 5
 # A Unix socket's address holds about a hundred bytes on macOS.
 SOCKET_BYTES = 104
+OTHERS_WRITE = 0o002
 DAEMON = os.path.join(os.path.dirname(os.path.realpath(__file__)), "daemon.py")
 # Each release sets the version here, beside the engine, for every host that installs it.
 PACKAGE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "package.json")
@@ -38,6 +39,13 @@ def is_private(path: str | os.PathLike[str]) -> bool:
     assert status.st_uid >= 0 and user >= 0, f"{path} has owner id {status.st_uid} and the user id {user}; read them with stat and getuid"
     assert not private or status.st_uid == user, f"{path} owned by {status.st_uid} was called private for user {user}; compare the owner first"
     return private
+
+
+def is_closed_to_other_users(path: str | os.PathLike[str]) -> bool:
+    """Whether the existing file at path is owned by the current user and not writable by other users; its group may
+    write it."""
+    status, user = os.stat(path), os.getuid()
+    return status.st_uid == user and not status.st_mode & OTHERS_WRITE
 
 
 def data_root(given: str | None) -> str:

@@ -194,6 +194,20 @@ class CodexHookTests(CodexHook):
         output, _ = self.send_hook("SessionStart", source="startup")
         self.assertEqual(output, {})
 
+    def test_override_with_group_write_permission_is_read(self) -> None:
+        override = {"enabled": False}
+        path = self.cwd / ".overwatch.json"
+        write(path, json.dumps(override))
+        path.chmod(0o664)
+        self.assertEqual(discovery.read_override(self.cwd), override)
+
+    def test_override_other_users_can_write_is_refused(self) -> None:
+        path = self.cwd / ".overwatch.json"
+        write(path, json.dumps({"enabled": False}))
+        path.chmod(0o666)
+        with self.assertRaisesRegex(discovery.ConfigurationError, "chmod o-w"):
+            discovery.read_override(self.cwd)
+
     def test_invalid_override_warns_without_blocking_codex(self) -> None:
         write(self.cwd / ".overwatch.json", "not json")
         output, _ = self.send_hook("Stop", stop_hook_active=False)

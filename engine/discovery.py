@@ -12,7 +12,7 @@ from pathlib import Path, PurePosixPath
 import re
 from typing import Any, Required, TypedDict
 
-from client import ConfigurationError, is_private
+from client import ConfigurationError, is_closed_to_other_users
 from unix import on_path
 
 
@@ -116,8 +116,8 @@ def read_override(cwd: Path) -> dict[str, Any]:
         return {}
     except (OSError, json.JSONDecodeError) as error:
         raise ConfigurationError(f"could not read {path}: {error}; fix the JSON in it") from error
-    if not is_private(path):
-        raise ConfigurationError(f"{path} is owned or writable by another user, so its commands are not run; make it yours alone with chmod go-w or remove it")
+    if not is_closed_to_other_users(path):
+        raise ConfigurationError(f"{path} is owned by another user or writable by other users, so its commands are not run; make it yours and run chmod o-w on it, or remove it")
     if not isinstance(value, dict):
         raise ConfigurationError(f"{path} must contain a JSON object")
     assert path.name == OVERRIDE_PATH, f"read {path} instead of {OVERRIDE_PATH}; build the path from cwd and OVERRIDE_PATH"
