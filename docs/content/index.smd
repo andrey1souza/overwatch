@@ -49,3 +49,4 @@ A watcher that exits is restarted at once, and the status line says so instead o
 After three such quick exits in a row overwatch stops restarting it on its own and tries again only as turns start, at most every 30 seconds.
 The agent is told during a turn whenever the watcher exits, and woken with what the watcher last printed when overwatch gives up.
 Setting `"enabled": false` in `.overwatch.json` takes effect at the next check, with no restart.
+Changing a running watcher in `.overwatch.json`, its command or any of its settings, stops it and starts it again on the new ones before the next check reads a result; saving the file unchanged leaves it running.

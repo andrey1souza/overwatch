@@ -33,7 +33,7 @@ from contextlib import contextmanager
 from dataclasses import asdict
 from pathlib import Path
 
-from discovery import ConfigurationError, find_watchers, key_of, seconds_of
+from discovery import ConfigurationError, Watcher, find_watchers, key_of, seconds_of
 from asking import latest
 from client import ask, data_root, engine_version, is_outdated, socket_path, try_exclusive
 from protocol import FOLLOW_SECONDS, Server, reports_reply, waiting_problem
@@ -213,17 +213,25 @@ class Daemon:
 
     def discover(self) -> None:
         """Searches the project for its watchers afresh and starts each with a watch command the daemon lacks, so one
-        scaffolded since the daemon started is checked too, as the Claude Code plugin searches at each turn. A watcher
-        no longer found keeps running, as it does there."""
+        scaffolded since the daemon started is checked too, as the Claude Code plugin searches at each turn. A running
+        watcher that .overwatch.json now configures differently, in its command or in any setting, is stopped, and
+        started again on its new settings when it still has a watch command. A watcher no longer found keeps running,
+        as it does there."""
         assert self.project.is_dir(), f"the daemon's project {self.project} is no longer a directory"
         with self.finding:
-            known = {each.key for each in self.watchings}
-            found = [Watching(watcher, self.project) for watcher in find_watchers(self.project)
-                     if watcher.get("argv") and key_of(watcher["name"], watcher.get("dir")) not in known]
+            configured = {key_of(watcher["name"], watcher.get("dir")): watcher for watcher in find_watchers(self.project)}
+            changed = [each for each in self.watchings if is_reconfigured(each, configured)]
+            for each in changed:
+                each.stop()
+            kept = [each for each in self.watchings if each not in changed]
+            known = {each.key for each in kept}
+            found = [Watching(watcher, self.project) for key, watcher in configured.items() if watcher.get("argv") and key not in known]
             for each in found:
                 each.start()
             # A new list, so a reply reading the old one meanwhile sees each watcher once.
-            self.watchings = [*self.watchings, *found]
+            self.watchings = [*kept, *found]
+            stale = [each.watcher["name"] for each in self.watchings if is_reconfigured(each, configured)]
+            assert not stale, f"{self.project} runs {stale} on settings .overwatch.json no longer gives them"
         keys = {each.key for each in self.watchings}
         assert len(keys) == len(self.watchings), f"{self.project} has watchers {sorted(keys)} more than once; add each key once"
 
@@ -343,6 +351,15 @@ class Daemon:
                 break
         assert len(settled) + len(timed_out) == len(watchings), f"stopped waiting with {len(watchings) - len(settled) - len(timed_out)} watchers neither settled nor timed out"
         return timed_out
+
+def is_reconfigured(watching: Watching, configured: dict[str, Watcher]) -> bool:
+    """Whether configured, the project's watchers as it now configures them by key, gives watching's watcher other
+    settings than those it runs on; a watcher no longer configured is not, as it keeps running."""
+    key = watching.key
+    assert all(key_of(watcher["name"], watcher.get("dir")) == each for each, watcher in configured.items()), f"configured holds watchers under other keys: {sorted(configured)}"
+    assert watching.watcher.get("argv"), f"{key} runs with no watch command; the daemon runs only watchers with one"
+    return key in configured and configured[key] != watching.watcher
+
 
 def serve(project: Path, root: Path, idle: float) -> None:
     """Runs project's watchers and answers clients until none has asked for idle seconds; returns at once when another
