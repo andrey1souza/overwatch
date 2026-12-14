@@ -50,7 +50,8 @@ class WatcherReplay:
         self.watching.sample(self.now)
 
     def state(self, expected: dict) -> dict:
-        """The daemon's busy, elapsed and published count, as the model keeps them; elapsed only while a build runs."""
+        """The daemon's busy, elapsed and published count, as the model keeps them. Elapsed counts only while a build
+        runs."""
         elapsed = self.watching.elapsed if expected["busy"] else expected["elapsed"]
         return {"busy": self.watching.busy, "elapsed": elapsed, "produced": self.watching.published()}
 

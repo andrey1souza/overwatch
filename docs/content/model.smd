@@ -61,8 +61,8 @@ Inspection does not require that assumption: the responder remains enabled even 
 A change can start no check.
 The model's `Absorb` ends its quiet period when a baseline exists and the latest result already equals the outcome at head.
 The daemon sees a started check only as output or CPU time in the watch command's processes.
-A check that shows neither looks like a change that started no check.
-The model says so: its clock runs only for a check that shows work, and it assumes a silent check ends on its own.
+A check that shows neither looks like a change that started no check, so the model has no such run.
+Every run the model has ends by its result or by its timeout, counted from the start of the run, whether or not it shows work.
 The runtime contention tests hold a real command-hook session lock until after inspection returns.
 The model does not specify a universal wall-clock response deadline.
 
