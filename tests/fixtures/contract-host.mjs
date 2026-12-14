@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
-import { serialChecker } from '../../engine/check.js'
+import { daemonCheck, serialChecker } from '../../engine/check.js'
 import { piHost, v1Host, v2Host, buildOutput, replaceFile } from './integration-model-host.mjs'
 import { stopDaemons } from './daemons.mjs'
 import { claudeHost } from './claude-host.mjs'
@@ -23,10 +23,19 @@ function shellPath(path) {
   return quoted
 }
 
+/**
+ * How long a request the contract says is ready may take to answer. A held check is released only by the test, so a
+ * request wrongly waiting behind it never answers and any bound catches it; this one leaves room for a loaded machine
+ * starting a dozen daemons at once, and a ready request still answers as soon as it can.
+ */
+const READY_MS = 10_000
+
 async function bounded(promise, label) {
+  assert(typeof label === 'string' && label !== '', `bounded was given label ${label}; name the request`)
+  assert(typeof promise?.then === 'function', `${label} gave bounded ${typeof promise}, not the pending request`)
   let timer
   try {
-    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} waited behind a held check`)), 1500) })
+    const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`${label} waited ${READY_MS}ms behind a held check`)), READY_MS) })
     return await Promise.race([promise, timeout])
   } finally { clearTimeout(timer) }
 }
@@ -57,13 +66,12 @@ function contractFiles(t, trace) {
   const held = shellPath(join(root, 'hold')), released = shellPath(join(root, 'release')), began = shellPath(join(root, 'started'))
   writeFileSync(join(bin, 'zig'), `#!/bin/sh\nif [ -e ${held} ]; then touch ${began}; i=0; while [ ! -e ${released} ] && [ "$i" -lt 500 ]; do sleep 0.01; i=$((i+1)); done; fi\ncat ${shellPath(join(root, 'primary'))}\n`, { mode: 0o755 })
   writeFileSync(join(bin, 'zanity'), `#!/bin/sh\ncat ${shellPath(join(root, 'secondary'))}\n`, { mode: 0o755 })
-  const old = { PATH: process.env.PATH, PLUGIN_DATA: process.env.PLUGIN_DATA }
-  process.env.PATH = `${bin}:/usr/bin:/bin`; process.env.PLUGIN_DATA = data
-  t.after(() => { for (const [key, value] of Object.entries(old)) { if (value === undefined) delete process.env[key]; else process.env[key] = value } })
+  // Each contract's commands and daemon get its fakes and data directory by injection, never this process's, so contracts run side by side.
+  const env = { ...process.env, PATH: `${bin}:/usr/bin:/bin`, PLUGIN_DATA: data }
   let version = 0
   assert(project !== data, `contract state ${data} must be outside project ${project}`)
   return {
-    root, project, data, cleanup(fn) { dispose = fn },
+    root, project, data, env, cleanup(fn) { dispose = fn },
     set(reports) {
       replaceFile(join(root, 'primary'), buildOutput(reports.primary))
       replaceFile(join(root, 'secondary'), reports.secondary.length ? ZANITY_WARNING : ZANITY_CLEAN)
@@ -103,7 +111,7 @@ function codexHost(project, check, session) {
 
 /** Native host setup is independent of the input program and its expected observations. */
 async function nativeContractHost({ trace, files, check, outputs, session }) {
-  if (trace.host === 'claude') return claudeHost(files.project, session)
+  if (trace.host === 'claude') return claudeHost(files.project, session, files.env)
   if (trace.host === 'codex') return codexHost(files.project, check, session)
   if (trace.host === 'pi') return piHost(files.project, check, session)
   if (trace.host === 'opencode1') return v1Host(files.project, check, outputs, session)
@@ -224,8 +232,14 @@ class ContractRunner {
 
 /** Each response is observed through its real host channel; no model decision is supplied to the checker. */
 export async function contractHost(t, trace) {
-  const files = contractFiles(t, trace), backend = serialChecker(), outputs = [], session = { id: 'contract' }
-  const check = async input => { const output = await backend(input); outputs.push(output); return output }
+  const files = contractFiles(t, trace), backend = serialChecker(daemonCheck({ data: files.data, env: files.env })), outputs = [], session = { id: 'contract' }
+  // Every check still in flight when the test ends is waited for before its project and data directory are removed.
+  const inFlight = new Set()
+  const check = async input => {
+    const answer = backend(input)
+    inFlight.add(answer)
+    try { const output = await answer; outputs.push(output); return output } finally { inFlight.delete(answer) }
+  }
   const payload = kind => ({ hook_event_name: kind, session_id: session.id, cwd: files.project, tool_name: 'Publish', tool_input: {},
     ...(trace.host === 'codex' ? {} : { integration: trace.host }) })
   files.set(trace.baseline)
@@ -242,7 +256,13 @@ export async function contractHost(t, trace) {
   await check(payload('PreToolUse'))
   const host = early ?? await nativeContractHost({ trace, files, check, outputs, session })
   const runner = new ContractRunner({ trace, files, check, outputs, session, host })
-  files.cleanup(async () => { files.release(); if (runner.running) await runner.running; runner.host.close() })
+  files.cleanup(async () => {
+    files.release()
+    if (runner.running) await runner.running
+    await runner.host.close()
+    await Promise.allSettled([...inFlight])
+    assert.equal(inFlight.size, 0, `${trace.host} ${trace.name} still has checks in flight as its files are removed`)
+  })
   if (trace.busy) await runner.begin()
   assert(outputs.length >= (early ? 1 : 2), `contract setup produced ${outputs.length} outputs; establish baseline and current report`)
   return runner

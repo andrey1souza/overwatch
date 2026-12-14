@@ -15,10 +15,11 @@ const { register } = await import('../../hooks/register.ts')
 const ROOT = fileURLToPath(new URL('../..', import.meta.url)).replace(/\/$/, '')
 const SETTLED_TURNS = 5
 
-/** argv run to its end, as $.process.run runs it. */
-function run(argv, init) {
+/** argv run to its end in env, as $.process.run runs it; argv[0] is found on env's PATH. */
+function run(argv, init, env) {
   assert(argv.length > 0, `process.run was given the command ${JSON.stringify(argv)}; name a program`)
-  return new Promise(resolve => execFile(argv[0], argv.slice(1), { encoding: 'utf8', timeout: init?.timeoutMs }, (error, stdout, stderr) =>
+  assert(typeof env?.PATH === 'string', `process.run of ${argv[0]} was given an environment with no PATH to find it on`)
+  return new Promise(resolve => execFile(argv[0], argv.slice(1), { encoding: 'utf8', timeout: init?.timeoutMs, env }, (error, stdout, stderr) =>
     resolve({ exitCode: error ? (typeof error.code === 'number' ? error.code : 1) : 0, stdout, stderr, isStdoutTruncated: false, isStderrTruncated: false })))
 }
 
@@ -52,13 +53,13 @@ function claudeCode(seen) {
 }
 
 /** The $ a session of the plugin's sees: real processes and the daemon's socket, with what it tells recorded in seen. */
-function engineOf(project, session, seen) {
+function engineOf(project, session, seen, env) {
   assert(project.startsWith('/'), `engineOf was given ${project}; pass the project's absolute path`)
   assert(seen.asking === 0, `a new session starts with ${seen.asking} requests out`)
   const tracked = promise => { seen.asking += 1; return promise.finally(() => { seen.asking -= 1 }) }
   return {
     plugin: { root: ROOT },
-    process: { run: (argv, init) => tracked(run(argv, init)) },
+    process: { run: (argv, init) => tracked(run(argv, init, env)) },
     // A follow request is held, so results reach the session only through the hooks the contract fires.
     http: { fetch: (url, init) => JSON.parse(init.body).op === 'follow' ? new Promise(() => {}) : tracked(fetchOver(url, init)) },
     session: {
@@ -167,11 +168,15 @@ function lifecycle(project, session, seen, { fire, fireSettled, settled }) {
   }
 }
 
-/** One Claude Code session in project, with its plugin registered afresh, as the contract's host drivers are. */
-export function claudeHost(project, session) {
+/**
+ * One Claude Code session in project, with its plugin registered afresh, as the contract's host drivers are; the
+ * commands it runs, the daemon among them, run in env, which names their PATH and the daemon's PLUGIN_DATA.
+ */
+export function claudeHost(project, session, env) {
   assert(project.startsWith('/'), `claudeHost was given ${project}; pass the project's absolute path`)
+  assert(typeof env?.PLUGIN_DATA === 'string', `claudeHost was given no PLUGIN_DATA; its daemon would keep its state in ~/.cache/overwatch`)
   const seen = { tools: [], completions: 0, prompts: [], messages: [], toasts: [], status: undefined, timers: [], asking: 0 }
-  const chain = hookChain(engineOf(project, session, seen), seen)
+  const chain = hookChain(engineOf(project, session, seen, env), seen)
   const host = { ...requests(project, seen, chain), ...lifecycle(project, session, seen, chain) }
   assert(typeof host.complete === 'function' && typeof host.observation === 'function', `the Claude host drives ${Object.keys(host)}`)
   return host

@@ -4,7 +4,7 @@ import { stopDaemons } from './daemons.mjs'
 import { mkdtempSync, mkdirSync, writeFileSync, renameSync, rmSync, readdirSync, readFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
-import { serialChecker } from '../../engine/check.js'
+import { daemonCheck, serialChecker } from '../../engine/check.js'
 import { createV1Hooks, setupV2 } from '../../integrations/opencode.js'
 import { registerPi } from '../../integrations/pi.js'
 
@@ -157,15 +157,12 @@ export async function integrationHost(t, kind) {
   // starts again for each settled request; a short settle keeps the replay quick.
   const fakeCheck = ['sh', '-c', 'cat result; if [ -f overlap ]; then echo changed > build.zig; rm overlap; fi']
   writeFileSync(join(project, '.overwatch.json'), JSON.stringify({ baseline: fakeCheck, argv: fakeCheck, settle: 0.05, watchers: { git: { enabled: false } }, gate: { protected_actions: [{ tool: 'Publish' }] } }))
-  const previous = { PATH: process.env.PATH, PLUGIN_DATA: process.env.PLUGIN_DATA }
   const python = execFileSync('python3', ['-c', 'import sys; print(sys.executable)'], { encoding: 'utf8' }).trim()
   const bin = join(root, 'bin')
   mkdirSync(bin)
   symlinkSync(python, join(bin, 'python3'))
-  process.env.PATH = `${bin}:/usr/bin:/bin`
-  process.env.PLUGIN_DATA = data
-  t.after(() => { for (const [key, value] of Object.entries(previous)) { if (value === undefined) delete process.env[key]; else process.env[key] = value } })
-  const backend = serialChecker(), outputs = []
+  // The daemon gets this test's data directory and PATH by injection, never this process's, so tests run side by side.
+  const backend = serialChecker(daemonCheck({ data, env: { ...process.env, PATH: `${bin}:/usr/bin:/bin` } })), outputs = []
   const check = async event => { const output = await backend(event); outputs.push(output); return output }
   const host = kind === 'pi' ? piHost(project, check) : kind === 'opencode1' ? v1Host(project, check, outputs) : await v2Host(project, check, outputs)
   t.after(host.close)

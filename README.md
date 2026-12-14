@@ -353,7 +353,7 @@ python3 scripts/scenarios.py --check  # verify scenarios and reject stale behavi
 python3 docs/sync.py --write  # regenerate site pages from README and the verified behavior guide
 python3 -m unittest discover -s tests -p 'test_*.py'
 node --test tests/test_integrations.mjs
-node --test tests/test_model_integrations.mjs  # native integration callbacks with the real checker
+node --test tests/test_model_*.mjs  # native integration callbacks with the real checker, one file per integration
 node --test tests/test_integration_contract.mjs  # scoped guards, contention, delivery, and lifecycle
 node --test tests/test_agents.mjs  # pi, opencode and codex against a scripted model; npm install --no-save @copilotkit/aimock first
 nvim --headless -l tests/overwatch_spec.lua
