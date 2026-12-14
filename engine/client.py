@@ -6,9 +6,11 @@ Copyright (c) 2026 benomahony. SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
+import signal
 import socket
 import sys
 import time
@@ -20,6 +22,8 @@ GIT_TIMEOUT = 5
 # A Unix socket's address holds about a hundred bytes on macOS.
 SOCKET_BYTES = 104
 DAEMON = os.path.join(os.path.dirname(os.path.realpath(__file__)), "daemon.py")
+# Each release sets the version here, beside the engine, for every host that installs it.
+PACKAGE = os.path.join(os.path.dirname(os.path.dirname(os.path.realpath(__file__))), "package.json")
 
 
 class ConfigurationError(Exception):
@@ -93,6 +97,83 @@ def socket_path(project: str | os.PathLike[str], root: str | os.PathLike[str]) -
     return path
 
 
+def engine_version() -> str:
+    """This engine's version, as the package.json beside it gives it."""
+    with open(PACKAGE, encoding="utf-8") as file:
+        version = json.load(file).get("version")
+    assert isinstance(version, str), f"{PACKAGE} gives the version {version!r}; give it as text such as 0.4.22"
+    assert version_of(version), f"{PACKAGE} gives the version {version!r}; give its numbers, such as 0.4.22"
+    return version
+
+
+def version_of(text: str | None) -> tuple[int, ...]:
+    """The numbers of a version such as 0.4.22, in order, to compare; none for None, the missing version of a daemon
+    too old to give one, or for text that is not a version, so either sorts before every version."""
+    assert text is None or "\n" not in text, f"version {text!r} spans lines; a release names its version on one"
+    parts = text.split(".") if text is not None else []
+    numbers = tuple(int(part) for part in parts) if parts and all(part.isdecimal() for part in parts) else ()
+    assert len(numbers) in (0, len(parts)) and all(number >= 0 for number in numbers), f"version {text!r} gave numbers {numbers}"
+    return numbers
+
+
+def is_outdated(reply: dict[str, object]) -> bool:
+    """Whether the daemon that sent reply runs an older engine than this one, as one left running by an earlier
+    release of a host's plugin does. A newer one is kept, so two installs of different releases never take turns."""
+    assert isinstance(reply, dict), f"is_outdated was given {reply!r}; pass a daemon's reply"
+    given = reply.get("version")
+    outdated = version_of(given if isinstance(given, str) else None) < version_of(engine_version())
+    assert not outdated or reply.get("version") != engine_version(), f"a daemon of this engine's version {engine_version()} was called outdated"
+    return outdated
+
+
+def try_exclusive(descriptor: int) -> bool:
+    """Takes an exclusive flock on the open descriptor without waiting, and whether it got it. The lock lasts until the
+    descriptor closes, which the process's exit does too, so a process that holds it for life never releases it."""
+    assert descriptor >= 0, f"lock descriptor {descriptor} is not an open one; pass what os.open returned"
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return False
+    assert os.fstat(descriptor) is not None, f"lock descriptor {descriptor} closed while it was locked"
+    return True
+
+
+def terminated(pid: int) -> bool:
+    """Sends process pid SIGTERM, and whether it was still there to receive it."""
+    assert pid > 0, f"terminated was given process {pid}; pass the id a daemon's lock names"
+    try:
+        os.kill(pid, signal.SIGTERM)
+    except ProcessLookupError:
+        return False
+    assert pid != os.getpid(), f"the daemon's lock names this very process, {pid}; a client never holds it"
+    return True
+
+
+def retire(project: str | os.PathLike[str], root: str | os.PathLike[str]) -> None:
+    """Stops project's daemon, as SIGTERM stops it after its watchers, and waits until its process has let go of its
+    lock, so the next ask starts a daemon of this engine's."""
+    path = socket_path(project, root)
+    lock = path.removesuffix(".sock") + ".lock"
+    assert lock.endswith(".lock") and lock.startswith(os.fspath(root)), f"the daemon's lock for {project} is {lock}; keep it beside its socket in {root}"
+    descriptor = os.open(lock, os.O_RDWR)
+    try:
+        holder = os.read(descriptor, 32).decode().strip()
+        assert holder == "" or holder.isdecimal(), f"{lock} names {holder!r}, not the process id a daemon writes there"
+        signalled = holder.isdecimal() and terminated(int(holder))
+        for _ in range(int(START_SECONDS / TICK_SECONDS) + 1):
+            if try_exclusive(descriptor):
+                # No daemon runs while this holds the lock, so a socket one left behind answers no one.
+                if os.path.exists(path):
+                    os.unlink(path)
+                assert not os.path.exists(path), f"{path} outlived the daemon that listened on it"
+                return
+            time.sleep(TICK_SECONDS)
+    finally:
+        os.close(descriptor)
+    raise ConfigurationError(f"the older overwatch daemon in {lock}, process {holder or 'unnamed'}, still held its lock {START_SECONDS:.0f}s after "
+                             f"{'SIGTERM' if signalled else 'it was found'}; stop it to let this release's daemon start")
+
+
 def start(project: str | os.PathLike[str], root: str | os.PathLike[str]) -> None:
     """Starts a daemon for project in a session of its own, with this Python and environment, so it outlives the
     hook that started it, which does not wait for it."""
@@ -104,7 +185,9 @@ def start(project: str | os.PathLike[str], root: str | os.PathLike[str]) -> None
 
 
 def ask(project: str | os.PathLike[str], root: str | os.PathLike[str], request: dict[str, object]) -> dict[str, object]:
-    """Sends request to project's daemon, starting one when none answers, and returns its reply."""
+    """Sends request to project's daemon, starting one when none answers, and returns its reply. A daemon of an older
+    engine answers this request, which it may already have acted on, and is then stopped, so the next ask starts one
+    of this engine's."""
     assert isinstance(request, dict) and "op" in request, f"request {request!r} names no op; ask for one"
     path = socket_path(project, root)
     started = False
@@ -115,6 +198,8 @@ def ask(project: str | os.PathLike[str], root: str | os.PathLike[str], request: 
                 client.sendall(json.dumps(request).encode() + b"\n")
                 reply = json.loads(client.makefile("rb").readline())
             assert isinstance(reply, dict), f"the daemon at {path} replied {reply!r}, not an object"
+            if is_outdated(reply):
+                retire(project, root)
             return reply
         except (FileNotFoundError, ConnectionRefusedError):
             if not started:

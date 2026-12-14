@@ -34,13 +34,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from discovery import ConfigurationError, find_watchers, key_of, seconds_of
-from client import ask, data_root, socket_path
+from client import ask, data_root, engine_version, is_outdated, socket_path, try_exclusive
 from protocol import FOLLOW_SECONDS, Server, reports_reply, waiting_problem
 from engine import Event, answer_event, event_from, followed_output, guarded
 from reading import command_line
 from records import Report, report_from
 from running import COMMAND_TIMEOUT, TimedOut, run_persistent_checks, timed_out_report
-from unix import try_exclusive
 from watching import Watching
 from workspace import repository_of
 
@@ -65,6 +64,8 @@ class Daemon:
         assert root.is_absolute() and root.is_dir(), f"the daemon was given data directory {root}; pass what data_root returned"
         self.project = project
         self.root = root
+        # Each reply gives it, so a client of a newer release can tell this daemon is outdated and replace it.
+        self.version = engine_version()
         # Found when serving starts, by discover, so a project whose watchers cannot be read still gets a daemon.
         self.watchings: list[Watching] = []
         self.asked = time.monotonic()
@@ -94,7 +95,7 @@ class Daemon:
         # A follow request that nothing answered within its wait says only so.
         expected = 0 if op == "follow" and reply.get("unchanged") else 1
         assert sum(key in reply for key in ("reports", "output", "error")) == expected, f"the reply {reply!r} to {op!r} gives not exactly one of reports, output and an error"
-        return reply
+        return {**reply, "version": self.version}
 
     @contextmanager
     def answering(self) -> Iterator[None]:
@@ -416,9 +417,16 @@ def project_link(cwd: Path, root: Path) -> dict[str, str]:
     project = repository_of(cwd)
     if project is None:
         return {}
+    # An outdated daemon answers once and is stopped, so asking again starts this engine's before a host links to it.
     reply = ask(project, root, {"op": "latest"})
-    assert isinstance(reply, dict), f"the daemon for {project} replied {reply!r}, not an object"
-    return {"project": str(project), "socket": socket_path(project, root)}
+    if is_outdated(reply):
+        reply = ask(project, root, {"op": "latest"})
+    if is_outdated(reply):
+        raise ConfigurationError(f"an overwatch daemon of release {reply.get('version')} came back for {project} after it was stopped; "
+                                 f"end the sessions of that older release, which keep starting it")
+    link = {"project": str(project), "socket": socket_path(project, root)}
+    assert link["socket"].startswith(str(root)) and ("reports" in reply or "error" in reply), f"the daemon for {project} answered {reply!r} to latest"
+    return link
 
 
 def main() -> None:

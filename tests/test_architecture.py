@@ -22,7 +22,7 @@ from daemons import data_directory
 RESOLVED_SCRIPT = re.compile(r"new URL\(\"\./([\w-]+\.py)\"")
 # The modules engine/client.py may import: the standard library's quick ones, so a command hook that loads it starts
 # about as fast as Python does.
-CLIENT_MODULES = {"__future__", "hashlib", "json", "os", "socket", "subprocess", "sys", "time"}
+CLIENT_MODULES = {"__future__", "fcntl", "hashlib", "json", "os", "signal", "socket", "subprocess", "sys", "time"}
 # A call the Claude Code plugin makes on $, the runtime that is its only way to reach anything outside itself.
 ENGINE_CALL = re.compile(r"\$\.(\w+)\.(\w+)")
 # What the Claude Code plugin may ask of its runtime: connect to the daemon and ask it over its socket, and tell the

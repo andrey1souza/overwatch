@@ -3,12 +3,9 @@ from __future__ import annotations
 
 import json
 import os
-import shutil
 import signal
 import socket
-import subprocess
 import sys
-import tempfile
 import textwrap
 import threading
 import unittest
@@ -18,44 +15,13 @@ import paths
 import daemon
 import client
 import engine
-from daemons import eventually, fixture_project, stop_daemons
+from daemon_case import DaemonCase
+from daemons import eventually, stop_daemons
 from watching import Watching
 
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so daemon imports by name"
 
-# The fixture watcher: names its process, fails, then passes once the test lets it, and keeps running.
-WATCH = textwrap.dedent(
-    """
-    import os, sys, time
-    from pathlib import Path
-    Path(sys.argv[1]).write_text(str(os.getpid()))
-    print("RESULT: FAIL", flush=True)
-    while not Path(sys.argv[2]).exists():
-        time.sleep(0.05)
-    print("RESULT: PASS", flush=True)
-    time.sleep(60)
-    """
-)
-
-
-class DaemonTests(unittest.TestCase):
-    def setUp(self) -> None:
-        """A git project whose .overwatch.json runs the fixture watcher, and a short private data directory, since a
-        Unix socket's path is limited to about a hundred bytes."""
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.data = Path(tempfile.mkdtemp(dir="/tmp", prefix="ow")).resolve()
-        self.addCleanup(shutil.rmtree, self.data)
-        self.pid = Path(self.temporary.name) / "watcher.pid"
-        self.fixed = Path(self.temporary.name) / "fixed"
-        self.other = Path(self.temporary.name) / "other.py"
-        self.result = Path(self.temporary.name) / "result.txt"
-        self.parent = Path(self.temporary.name) / "parent.pid"
-        script = Path(self.temporary.name) / "watch.py"
-        script.write_text(WATCH)
-        self.project = fixture_project(Path(self.temporary.name), [sys.executable, str(script), str(self.pid), str(self.fixed)], {"name": "fixture"})
-        assert self.data.is_dir() and not any(self.data.iterdir()), f"data directory {self.data} does not start empty"
-
+class DaemonTests(DaemonCase):
     def serving(self, idle: float) -> threading.Thread:
         """A daemon for the project on a thread of the test's, once its socket answers."""
         thread = threading.Thread(target=daemon.serve, args=(self.project, self.data, idle), daemon=True)
@@ -81,11 +47,6 @@ class DaemonTests(unittest.TestCase):
     def check_parent(self) -> int:
         """The process id of whatever started the check a transient watcher runs, once it has run."""
         return int(eventually(lambda: self.parent.read_text() if self.parent.exists() else "", bool))
-
-    def daemon_pid(self) -> int:
-        """The process id the project's daemon wrote into the lock it holds."""
-        lock = Path(client.socket_path(self.project, self.data)).with_suffix(".lock")
-        return int(eventually(lambda: lock.read_text().strip() if lock.exists() else "", bool))
 
     def test_latest_follows_the_watch_commands_newest_build(self) -> None:
         self.serving(idle=10)
@@ -280,7 +241,7 @@ class DaemonTests(unittest.TestCase):
         self.serving(idle=10)
         failing = self.follow(0, daemon.FOLLOW_SECONDS)
         self.assertIn("fixture ✗ RESULT: FAIL", failing["output"]["overwatch"]["status"])
-        self.assertEqual(self.follow(failing["generation"], 0.5), {"generation": failing["generation"], "unchanged": True})
+        self.assertEqual(self.follow(failing["generation"], 0.5), {"generation": failing["generation"], "unchanged": True, "version": client.engine_version()})
         self.let_it_pass()
         passing = self.follow(failing["generation"], daemon.FOLLOW_SECONDS)
         self.assertIn("fixture ✓ RESULT: PASS", passing["output"]["overwatch"]["status"])
@@ -337,14 +298,6 @@ class DaemonTests(unittest.TestCase):
     def test_connect_says_why_it_cannot_use_a_data_directory(self) -> None:
         reply = json.loads(self.connect(self.project, "relative"))
         self.assertIn("not an absolute path", reply["error"])
-
-    def connect(self, cwd: Path, data: str | None = None) -> str:
-        """What daemon.py connect prints for cwd, with data as its data directory, the test's unless given."""
-        script = paths.ROOT / "engine" / "daemon.py"
-        result = subprocess.run([sys.executable, str(script), "connect", str(cwd), "--data", data or str(self.data)],
-                                capture_output=True, text=True, timeout=30, check=True)
-        assert result.stdout.endswith("\n"), f"daemon.py connect printed {result.stdout!r}, not a line"
-        return result.stdout
 
     def event(self, name: str, cwd: Path | None = None) -> dict[str, object]:
         """A hook event of this name from session s1 in cwd, the project unless given, as a host sends it."""
