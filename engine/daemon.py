@@ -34,11 +34,12 @@ from dataclasses import asdict
 from pathlib import Path
 
 from discovery import ConfigurationError, find_watchers, key_of, seconds_of
+from asking import latest
 from client import ask, data_root, engine_version, is_outdated, socket_path, try_exclusive
 from protocol import FOLLOW_SECONDS, Server, reports_reply, waiting_problem
 from engine import Event, answer_event, event_from, followed_output, guarded
 from reading import command_line
-from records import Report, report_from
+from records import Report
 from running import COMMAND_TIMEOUT, TimedOut, run_persistent_checks, timed_out_report
 from watching import Watching
 from workspace import repository_of
@@ -74,7 +75,7 @@ class Daemon:
         self.counting = threading.Lock()
         # Clients ask on threads of their own, so one search for watchers runs at a time and adds each once.
         self.finding = threading.Lock()
-        keys = {key_of(each.watcher["name"], each.watcher.get("dir")) for each in self.watchings}
+        keys = {each.key for each in self.watchings}
         assert len(keys) == len(self.watchings), f"{project} gave the same watcher twice; find_watchers gives each once"
 
     def answer(self, request: dict[str, object]) -> dict[str, object]:
@@ -216,14 +217,14 @@ class Daemon:
         no longer found keeps running, as it does there."""
         assert self.project.is_dir(), f"the daemon's project {self.project} is no longer a directory"
         with self.finding:
-            known = {key_of(each.watcher["name"], each.watcher.get("dir")) for each in self.watchings}
+            known = {each.key for each in self.watchings}
             found = [Watching(watcher, self.project) for watcher in find_watchers(self.project)
                      if watcher.get("argv") and key_of(watcher["name"], watcher.get("dir")) not in known]
             for each in found:
                 each.start()
             # A new list, so a reply reading the old one meanwhile sees each watcher once.
             self.watchings = [*self.watchings, *found]
-        keys = {key_of(each.watcher["name"], each.watcher.get("dir")) for each in self.watchings}
+        keys = {each.key for each in self.watchings}
         assert len(keys) == len(self.watchings), f"{self.project} has watchers {sorted(keys)} more than once; add each key once"
 
     def changed(self, since: object, wait: object) -> dict[str, object]:
@@ -374,40 +375,6 @@ def serve(project: Path, root: Path, idle: float) -> None:
         path.unlink(missing_ok=True)
         os.close(lock)
     assert not path.exists(), f"{path} outlived its daemon; unlink it on the way out"
-
-
-def latest(project: Path, root: Path, op: str = "latest") -> list[Report]:
-    """Every watcher's latest report in project, from its daemon; a watcher with no complete build yet has none.
-    With op "settled", the daemon answers once its watchers have settled, so each report covers the files as they
-    were when it was asked."""
-    assert project.is_absolute(), f"project {project} is relative; resolve it"
-    assert op in ("latest", "settled"), f"latest was asked for {op!r}; ask for latest or settled"
-    return reports_of(ask(project, root, {"op": op}), project)
-
-
-def reports_of(reply: dict[str, object], project: Path) -> list[Report]:
-    """The reports in reply, the daemon's for project, or ConfigurationError with why it gave none."""
-    assert isinstance(reply, dict), f"the daemon for {project} replied {reply!r}, not an object"
-    if "error" in reply:
-        raise ConfigurationError(f"the overwatch daemon for {project} refused: {reply['error']}")
-    reports = [report_from(value) for value in reply.get("reports", [])]
-    assert all(isinstance(report, Report) for report in reports), f"the daemon for {project} sent reports {reply.get('reports')!r}"
-    return reports
-
-
-def next_reports(project: Path, root: Path, since: int, wait: float) -> tuple[int, list[Report] | None]:
-    """The generation to ask after next, and every watcher's settled report once the project's watchers have
-    published more than since reports; None for the reports when none published within wait seconds."""
-    assert project.is_absolute() and since >= 0, f"next_reports was asked about {project} since {since}; pass an absolute project and a generation"
-    reply = ask(project, root, {"op": "changed", "since": since, "wait": wait})
-    if "error" in reply:
-        raise ConfigurationError(f"the overwatch daemon for {project} refused: {reply['error']}")
-    generation = reply.get("generation")
-    if not isinstance(generation, int) or generation < since:
-        raise ConfigurationError(f"the overwatch daemon for {project} answered generation {generation!r} after {since}; restart it")
-    reports = None if reply.get("unchanged") else [report_from(value) for value in reply.get("reports", [])]
-    assert reports is not None or generation == since, f"the daemon for {project} said nothing changed but moved from generation {since} to {generation}"
-    return generation, reports
 
 
 def project_link(cwd: Path, root: Path) -> dict[str, str]:

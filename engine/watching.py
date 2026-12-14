@@ -11,7 +11,7 @@ from pathlib import Path
 import subprocess
 import threading
 
-from discovery import Watcher, subproject
+from discovery import Watcher, key_of, subproject
 from reading import command_line, last_build, read_report
 from records import Report
 from running import TERMINATE_GRACE, signal_session, unmatched
@@ -24,6 +24,8 @@ class Watching:
 
     def __init__(self, watcher: Watcher, project: Path) -> None:
         self.watcher = watcher
+        # What the daemon knows this watcher by, among the project's: its name and the directory it runs in.
+        self.key = key_of(watcher["name"], watcher.get("dir"))
         self.cwd = subproject(project, watcher.get("dir", ""))
         self.report: Report | None = None
         self.process: subprocess.Popen[bytes] | None = None

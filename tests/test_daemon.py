@@ -12,6 +12,7 @@ import unittest
 from pathlib import Path
 
 import paths
+import asking
 import daemon
 import client
 import engine
@@ -22,16 +23,6 @@ from watching import Watching
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so daemon imports by name"
 
 class DaemonTests(DaemonCase):
-    def serving(self, idle: float) -> threading.Thread:
-        """A daemon for the project on a thread of the test's, once its socket answers."""
-        thread = threading.Thread(target=daemon.serve, args=(self.project, self.data, idle), daemon=True)
-        thread.start()
-        eventually(lambda: Path(client.socket_path(self.project, self.data)).exists(), bool)
-        return thread
-
-    def summaries(self) -> list[str]:
-        return [report.summary for report in daemon.latest(self.project, self.data)]
-
     def will_report(self, result: str) -> None:
         """Sets what a watcher given by watch_with prints as its result, its next time."""
         self.result.write_text(result)
@@ -39,10 +30,6 @@ class DaemonTests(DaemonCase):
     def let_it_pass(self) -> None:
         """Tells the fixture watcher to print a passing build."""
         self.fixed.touch()
-
-    def watcher_pid(self) -> int:
-        """The fixture watcher's process id, once it has started."""
-        return int(eventually(lambda: self.pid.read_text() if self.pid.exists() else "", bool))
 
     def check_parent(self) -> int:
         """The process id of whatever started the check a transient watcher runs, once it has run."""
@@ -88,19 +75,13 @@ class DaemonTests(DaemonCase):
         (self.project / ".overwatch.json").write_text(json.dumps(override))
         assert override["argv"][1] == str(self.other), f"the override runs {override['argv']}, not {self.other}"
 
-    def override(self, **fields: object) -> None:
-        """Changes the project's .overwatch.json fields, as a person editing it mid-session would."""
-        override = {**json.loads((self.project / ".overwatch.json").read_text()), **fields}
-        (self.project / ".overwatch.json").write_text(json.dumps(override))
-        assert all(override[name] == value for name, value in fields.items()), f"the override {override} lost {fields}"
-
     def test_changed_follows_each_new_build_and_says_when_none_came(self) -> None:
         self.serving(idle=10)
-        generation, reports = daemon.next_reports(self.project, self.data, 0, daemon.FOLLOW_SECONDS)
+        generation, reports = asking.next_reports(self.project, self.data, 0, daemon.FOLLOW_SECONDS)
         self.assertEqual([report.summary for report in reports or []], ["RESULT: FAIL"])
-        self.assertEqual(daemon.next_reports(self.project, self.data, generation, wait=0.5), (generation, None))
+        self.assertEqual(asking.next_reports(self.project, self.data, generation, wait=0.5), (generation, None))
         self.let_it_pass()
-        later, reports = daemon.next_reports(self.project, self.data, generation, daemon.FOLLOW_SECONDS)
+        later, reports = asking.next_reports(self.project, self.data, generation, daemon.FOLLOW_SECONDS)
         self.assertGreater(later, generation)
         self.assertEqual([report.summary for report in reports or []], ["RESULT: PASS"])
 
@@ -144,7 +125,7 @@ class DaemonTests(DaemonCase):
         self.serving(idle=10)
         # Waiting out the timeout would give a timeout report, not this error.
         with self.assertRaisesRegex(daemon.ConfigurationError, "could not start no-such-watcher-anywhere --watch"):
-            daemon.latest(self.project, self.data, "settled")
+            asking.latest(self.project, self.data, "settled")
 
     def test_settled_reports_a_timeout_for_a_watcher_that_never_settles(self) -> None:
         self.watch_with("""
@@ -155,7 +136,7 @@ class DaemonTests(DaemonCase):
             """)
         self.override(timeout=1)
         self.serving(idle=10)
-        [report] = daemon.latest(self.project, self.data, "settled")
+        [report] = asking.latest(self.project, self.data, "settled")
         self.assertEqual((report.failed, report.failures, report.summary), (True, ("timeout",), "timed out after 1s"))
 
     def test_settled_starts_a_watcher_found_since_the_daemon_started(self) -> None:
@@ -164,9 +145,6 @@ class DaemonTests(DaemonCase):
         self.assertEqual(self.settled(), [])
         self.override(enabled=True)
         self.assertEqual(self.settled(), ["RESULT: FAIL"])
-
-    def settled(self) -> list[str]:
-        return [report.summary for report in daemon.latest(self.project, self.data, "settled")]
 
     def test_settled_waits_for_the_first_build_instead_of_answering_with_none(self) -> None:
         self.watch_with("""

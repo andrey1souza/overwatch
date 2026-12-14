@@ -190,13 +190,13 @@ def run_persistent_checks(cwd: Path, watchers: list[Watcher], data: Path, settle
     """Reports for the watchers with a watch command from the project's daemon, once they have settled, so each covers
     the files as they are now; the watchers with none are rerun here, as run_checks does. settled gives those reports
     where the daemon itself answers; anywhere else they are asked of the daemon over its socket."""
-    import daemon
+    import asking
     assert cwd.is_absolute() and cwd.is_dir(), f"project {cwd} must be an absolute directory"
     assert data.is_absolute() and data.is_dir(), f"data directory {data} must be absolute and exist"
     assert all(isinstance(watcher.get("name"), str) for watcher in watchers), f"watchers {watchers!r} must each have a string name"
     persistent = [watcher for watcher in watchers if watcher.get("argv")]
     transient = [watcher for watcher in watchers if not watcher.get("argv")]
-    reports = (settled() if settled is not None else daemon.latest(cwd, data, "settled")) if persistent else []
+    reports = (settled() if settled is not None else asking.latest(cwd, data, "settled")) if persistent else []
     reports = [report for report in reports if any(report.name == watcher["name"] for watcher in persistent)]
     reports.extend(run_checks(cwd, transient))
     assert all(isinstance(report, Report) for report in reports), f"daemon/check reports {reports!r} must all be Report values"

@@ -373,7 +373,7 @@ def follow(event: Event, root: Path, parent: int) -> Iterator[dict[str, Any]]:
     the session's edits, so a result after one may wake the agent, and another process's never does. A problem that
     stops the daemon answering, a mistake in .overwatch.json as the error says, is told once as a system message, and
     the follower asks again after PARENT_SECONDS, so it follows again once the mistake is fixed."""
-    import daemon
+    import asking
     cwd = repository_of(Path(event.cwd or os.getcwd()).resolve())
     assert root.is_absolute(), f"follow was given data directory {root}; pass what data_root returned"
     # A follower whose parent exited before it started has been handed to init, and has no session to follow.
@@ -383,7 +383,7 @@ def follow(event: Event, root: Path, parent: int) -> Iterator[dict[str, Any]]:
     told: str | None = None
     while os.getppid() == parent:
         try:
-            generation, reports = daemon.next_reports(cwd, root, generation, PARENT_SECONDS)
+            generation, reports = asking.next_reports(cwd, root, generation, PARENT_SECONDS)
         except ConfigurationError as error:
             if str(error) != told:
                 told = str(error)
