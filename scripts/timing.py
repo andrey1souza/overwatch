@@ -181,7 +181,7 @@ class World:
         assert length > 0, f"a run of median {median}s drew a length of {length}s; draw a positive one"
         assert self.running[0] >= now, f"a run started at {now}s ends earlier, at {self.running[0]}s"
 
-    def ahead(self) -> int:
+    def edits_unchecked(self) -> int:
         """How many edits the agent has made since the code the latest result checked."""
         behind = self.head - (self.report_at if self.report_at is not None else 0)
         assert behind >= 0, f"the agent is {behind} edits ahead; a result never checks code newer than the head"
@@ -214,7 +214,7 @@ class World:
             self.quiet_at = now + QUIET
         return now
 
-    def advance(self, until: float) -> None:
+    def handle_events_until(self, until: float) -> None:
         """Handles every event up to until."""
         while (now := self.next_event()) is not None and now <= until:
             self.step()
@@ -246,8 +246,8 @@ def turn(setup: Setup, rng: random.Random) -> Turn:
         gap = setup.gaps.median * math.exp(rng.gauss(0, setup.gaps.sigma))
         working += gap
         now += gap
-        world.advance(now)
-        while world.ahead() >= setup.ahead:
+        world.handle_events_until(now)
+        while world.edits_unchecked() >= setup.ahead:
             event = world.step()
             blocked += event - now
             now = event
