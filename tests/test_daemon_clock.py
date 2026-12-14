@@ -226,6 +226,13 @@ class DaemonClockTests(unittest.TestCase):
         watching.sample(PAST_SAMPLE / 2)
         self.assertEqual((watching.busy, watching.elapsed, watching.published()), (True, 0.0, 0))
 
+    def test_a_build_that_begins_after_a_timeout_replaces_the_timeout_as_the_report_to_wait_out(self) -> None:
+        watching = self.sampled([(PAST_TIMEOUT, False)])
+        self.assertEqual((watching.busy, watching.has_timed_out()), (False, True))
+        watching.activity = lambda: (1, "")
+        watching.sample(PAST_TIMEOUT + PAST_SAMPLE)
+        self.assertEqual((watching.busy, watching.has_timed_out()), (True, False))
+
     def test_a_command_that_exits_with_no_report_after_its_timeout_leaves_the_timeout_standing(self) -> None:
         release = Path(self.temporary.name) / "release"
         self.watching(f"""

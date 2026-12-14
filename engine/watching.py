@@ -242,7 +242,7 @@ class Watching:
     def has_timed_out(self) -> bool:
         """Whether this watcher's latest report is the timeout the daemon published, which a build replaces."""
         with self.lock:
-            timed_out = self.timed_out
+            timed_out = self.timed_out and not self.busy
         assert isinstance(timed_out, bool), f"{self.watcher['name']} holds {timed_out!r} for whether it timed out"
         assert not timed_out or self.latest() is not None, f"{self.watcher['name']} timed out with no report published"
         return timed_out
