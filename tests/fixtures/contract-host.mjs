@@ -6,7 +6,7 @@ import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { setTimeout as delay } from 'node:timers/promises'
 import { serialChecker } from '../../engine/check.js'
-import { piHost, v1Host, v2Host, buildOutput } from './integration-model-host.mjs'
+import { piHost, v1Host, v2Host, buildOutput, replaceFile } from './integration-model-host.mjs'
 import { stopDaemons } from './daemons.mjs'
 import { claudeHost } from './claude-host.mjs'
 
@@ -65,8 +65,8 @@ function contractFiles(t, trace) {
   return {
     root, project, data, cleanup(fn) { dispose = fn },
     set(reports) {
-      writeFileSync(join(root, 'primary'), buildOutput(reports.primary))
-      writeFileSync(join(root, 'secondary'), reports.secondary.length ? ZANITY_WARNING : ZANITY_CLEAN)
+      replaceFile(join(root, 'primary'), buildOutput(reports.primary))
+      replaceFile(join(root, 'secondary'), reports.secondary.length ? ZANITY_WARNING : ZANITY_CLEAN)
       writeFileSync(join(project, 'build.zig'), `version ${++version}`)
     },
     hold() { rmSync(join(root, 'release'), { force: true }); rmSync(join(root, 'started'), { force: true }); writeFileSync(join(root, 'hold'), '') },

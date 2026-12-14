@@ -5,11 +5,14 @@ local M = {}
 local BUILD_FAILING = "error: '%s' failed:\nBuild Summary: 2/3 steps succeeded (1 failed)\n"
 local BUILD_PASSING = 'Build Summary: 3/3 steps succeeded\n'
 
---- Writes text to path, as one file a fake command prints or the project holds.
+--- Writes text to path in one step, as one file a fake command prints or the project holds: a fake command that
+--- reads it while the spec writes it sees the old text or the new, never the empty file a truncating write leaves.
 local function write(path, text)
   assert(type(path) == 'string' and path ~= '', ('write was given path %s'):format(vim.inspect(path)))
   assert(type(text) == 'string', ('write was given %s for %s, not text'):format(type(text), path))
-  vim.fn.writefile(vim.split(text, '\n', { plain = true }), path, 'b')
+  vim.fn.writefile(vim.split(text, '\n', { plain = true }), path .. '.next', 'b')
+  local renamed, problem = vim.uv.fs_rename(path .. '.next', path)
+  assert(renamed, ('could not move %s.next over %s: %s'):format(path, path, tostring(problem)))
 end
 
 --- Puts an executable shell script named name in bin that prints the file output.

@@ -67,7 +67,8 @@ class CommandReplay:
                 (self.project / '.git/HEAD').write_text('b' * 40 + '\n')
         if action == 'Build':
             self.output = build_output(self.trace['truth'][self.version])
-            (self.project / 'result').write_text(self.output)
+            (self.project / 'result.next').write_text(self.output)
+            (self.project / 'result.next').replace(self.project / 'result')
             if self.overlap:
                 (self.project / 'overlap').touch()
         if action == 'Read':

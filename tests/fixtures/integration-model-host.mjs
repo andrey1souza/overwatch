@@ -1,12 +1,23 @@
 /** Native plugin callbacks with the real Python checker and isolated repository files. */
 import assert from 'node:assert/strict'
 import { stopDaemons } from './daemons.mjs'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync, readdirSync, readFileSync, symlinkSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, renameSync, rmSync, readdirSync, readFileSync, symlinkSync } from 'node:fs'
 import { join } from 'node:path'
 import { execFileSync } from 'node:child_process'
 import { serialChecker } from '../../engine/check.js'
 import { createV1Hooks, setupV2 } from '../../integrations/opencode.js'
 import { registerPi } from '../../integrations/pi.js'
+
+/**
+ * Replaces the file at path with text in one step, as a check's output for one version: a fake check that reads it
+ * while the replay writes it sees the old output or the new one, never the empty file a truncating write leaves.
+ */
+export function replaceFile(path, text) {
+  assert(typeof path === 'string' && path.startsWith('/'), `replaceFile was given ${path}; pass an absolute path`)
+  assert(typeof text === 'string', `replaceFile was given ${typeof text} for ${path}; pass the file's text`)
+  writeFileSync(`${path}.next`, text)
+  renameSync(`${path}.next`, path)
+}
 
 /** The runner's output bytes for a model input, without deriving any expected decisions. */
 export function buildOutput(names) {
@@ -161,7 +172,7 @@ export async function integrationHost(t, kind) {
   assert(project !== data, `model state ${data} must be outside project ${project}`)
   assert(outputs.length === 0, 'creating an integration must not run a check')
   return { ...host,
-    build: names => writeFileSync(join(project, 'result'), buildOutput(names)),
+    build: names => replaceFile(join(project, 'result'), buildOutput(names)),
     edit: version => writeFileSync(join(project, 'build.zig'), `version ${version}`),
     overlap: () => writeFileSync(join(project, 'overlap'), ''),
     move: () => writeFileSync(join(project, '.git/HEAD'), 'b'.repeat(40) + '\n'),
