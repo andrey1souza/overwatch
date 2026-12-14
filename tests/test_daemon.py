@@ -18,7 +18,7 @@ import paths
 import daemon
 import client
 import engine
-from daemons import eventually, stop_daemons
+from daemons import eventually, fixture_project, stop_daemons
 from watching import Watching
 
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so daemon imports by name"
@@ -44,9 +44,6 @@ class DaemonTests(unittest.TestCase):
         Unix socket's path is limited to about a hundred bytes."""
         self.temporary = tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
-        self.project = (Path(self.temporary.name) / "project").resolve()
-        self.project.mkdir()
-        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
         self.data = Path(tempfile.mkdtemp(dir="/tmp", prefix="ow")).resolve()
         self.addCleanup(shutil.rmtree, self.data)
         self.pid = Path(self.temporary.name) / "watcher.pid"
@@ -56,12 +53,7 @@ class DaemonTests(unittest.TestCase):
         self.parent = Path(self.temporary.name) / "parent.pid"
         script = Path(self.temporary.name) / "watch.py"
         script.write_text(WATCH)
-        # The checkers on this machine's PATH are turned off, so the fixture is the project's only watcher.
-        override = {"name": "fixture", "argv": [sys.executable, str(script), str(self.pid), str(self.fixed)],
-                    "summary": "^RESULT:.*$", "failed": "FAIL",
-                    "watchers": {"zanity": {"enabled": False}, "git": {"enabled": False}}}
-        (self.project / ".overwatch.json").write_text(json.dumps(override))
-        assert (self.project / ".git").is_dir(), f"git init made no repository in {self.project}"
+        self.project = fixture_project(Path(self.temporary.name), [sys.executable, str(script), str(self.pid), str(self.fixed)], {"name": "fixture"})
         assert self.data.is_dir() and not any(self.data.iterdir()), f"data directory {self.data} does not start empty"
 
     def serving(self, idle: float) -> threading.Thread:

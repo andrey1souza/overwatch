@@ -12,7 +12,7 @@ import textwrap
 import unittest
 
 import paths
-from daemons import data_directory, eventually, is_running, stop_daemons
+from daemons import data_directory, eventually, fixture_project, is_running, stop_daemons
 import engine
 
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so engine imports by name"
@@ -39,16 +39,11 @@ class FollowTests(unittest.TestCase):
         """A git project whose only watcher is the fixture, a data directory for its daemon, and no follower yet."""
         temporary = tempfile.TemporaryDirectory()
         self.addCleanup(temporary.cleanup)
-        self.project = (Path(temporary.name) / "project").resolve()
-        self.project.mkdir()
-        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
         self.broken = Path(temporary.name) / "broken"
         script = Path(temporary.name) / "watch.py"
         script.write_text(WATCH)
         self.data = data_directory(self)
-        override = {"argv": [sys.executable, str(script), str(self.broken)], "summary": "^RESULT:.*$", "failed": "FAIL", "settle": 0.05,
-                    "watchers": {"zanity": {"enabled": False}, "git": {"enabled": False}}}
-        (self.project / ".overwatch.json").write_text(json.dumps(override))
+        self.project = fixture_project(Path(temporary.name), [sys.executable, str(script), str(self.broken)], {"settle": 0.05})
         self.event = {"hook_event_name": "Follow", "session_id": "follow", "cwd": str(self.project), "integration": "claude"}
         assert (self.project / ".git").is_dir() and not self.broken.exists(), f"fixture project {self.project} is not ready"
 

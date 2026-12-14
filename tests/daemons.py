@@ -1,13 +1,15 @@
-"""Data directories for tests whose hooks start the watcher daemon.
+"""Projects and data directories for tests whose hooks start the watcher daemon.
 
 Copyright (c) 2026 benomahony. SPDX-License-Identifier: MIT
 """
 from __future__ import annotations
 
+import json
 import os
 from pathlib import Path
 import shutil
 import signal
+import subprocess
 import tempfile
 import time
 import unittest
@@ -15,6 +17,20 @@ import unittest
 # How long a stopped daemon may take to exit before cleanup removes its directory.
 EXIT_SECONDS = 5.0
 TICK_SECONDS = 0.05
+
+
+def fixture_project(root: Path, argv: list[str], settings: dict[str, object]) -> Path:
+    """A git repository in root whose only watcher runs argv, read by the RESULT: line it prints and failing on FAIL,
+    with settings added; the checkers on this machine's PATH are turned off, so nothing else runs there."""
+    assert root.is_dir() and not (root / "project").exists(), f"fixture_project was given {root}; give it an empty directory"
+    project = (root / "project").resolve()
+    project.mkdir()
+    subprocess.run(["git", "init", "-q", str(project)], check=True)
+    override = {"argv": argv, "summary": "^RESULT:.*$", "failed": "FAIL", **settings,
+                "watchers": {"zanity": {"enabled": False}, "git": {"enabled": False}}}
+    (project / ".overwatch.json").write_text(json.dumps(override))
+    assert (project / ".git").is_dir(), f"git init made no repository in {project}"
+    return project
 
 
 def data_directory(test: unittest.TestCase) -> Path:
