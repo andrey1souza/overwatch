@@ -28,8 +28,10 @@ jobs:
       - name: Check each sentence of the Markdown is on a line of its own
         run: python3 scripts/markdown_format.py --check
 
-      - name: Test the hooks
-        run: python3 -m unittest discover -s tests -p 'test_*.py'
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+
+      - name: Test the hooks, spread across the runner's cores
+        run: uv run --no-project --python python3 --with pytest==9.2.0 --with pytest-xdist==3.9.0 python -m pytest -n auto -p no:cacheprovider tests
 
       - name: Test the integrations against fake hosts
         run: node --test tests/test_check.mjs tests/test_integrations.mjs tests/test_model_*.mjs tests/test_integration_contract.mjs

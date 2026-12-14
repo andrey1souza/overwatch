@@ -33,7 +33,8 @@ The spec documents the model bounds, composition assumptions, and each host's ob
 python3 scripts/scenarios.py  # verify scenarios and regenerate the behavior guide
 python3 scripts/scenarios.py --check  # verify scenarios and reject stale behavior docs
 python3 docs/sync.py --write  # regenerate site pages from README and the verified behavior guide
-python3 -m unittest discover -s tests -p 'test_*.py'
+uv run --no-project --python python3 --with pytest==9.2.0 --with pytest-xdist==3.9.0 python -m pytest -n auto tests  # as CI runs it, across every core
+python3 -m unittest discover -s tests -p 'test_*.py'  # the same tests one at a time, with nothing to install
 node --test tests/test_integrations.mjs
 node --test tests/test_model_*.mjs  # native integration callbacks with the real checker, one file per integration
 node --test tests/test_integration_contract.mjs  # scoped guards, contention, delivery, and lifecycle

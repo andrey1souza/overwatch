@@ -14,6 +14,8 @@ import engine
 from reading import last_build, read_report
 
 TRACES = json.loads((ROOT / 'tests/fixtures/model-traces.json').read_text())
+CHECK_TRACES = [trace for trace in TRACES if trace['kind'] == 'check']
+assert CHECK_TRACES, 'tests/fixtures/model-traces.json has no check traces to replay; regenerate it from the model'
 ZIG = TABLE['watchers'][0]
 
 
@@ -80,7 +82,9 @@ class CommandReplay:
         return None
 
 
-class ModelPathsTests(unittest.TestCase):
+class TraceReplayCase(unittest.TestCase):
+    """Replays check traces through the command hook; CommandHookReplayTests gives it a test for each trace."""
+
     def setUp(self) -> None:
         """Own all replay projects through unittest's cleanup lifecycle."""
         # Under /tmp, since the daemon's Unix socket lives in each replay's data directory.
@@ -90,21 +94,15 @@ class ModelPathsTests(unittest.TestCase):
         assert self.directory.is_dir(), f'Missing replay root {self.directory}'
         assert not any(self.directory.iterdir()), f'Replay root {self.directory} must start empty'
 
-    def test_command_hook_sequences(self) -> None:
-        """Real commands and persisted hook state follow the model's baseline and guard decisions."""
-        replayed = 0
-        for trace in TRACES:
-            if trace['kind'] != 'check':
-                continue
-            replayed += 1
-            with self.subTest(trace=trace['name']):
-                replay = CommandReplay(self.directory / str(TRACES.index(trace)), trace)
-                # Each replay's daemon stops as the replay ends, so they do not pile up until the test does.
-                try:
-                    self.check_replay(replay)
-                finally:
-                    stop_daemons(replay.data)
-        self.assertGreater(replayed, 0, "no check traces were replayed; regenerate tests/fixtures/model-traces.json")
+    def replay_trace(self, trace: dict) -> None:
+        """Replays one check trace through real commands and persisted hook state, which must follow the model's
+        baseline and guard decisions; its daemon stops as the replay ends."""
+        assert trace['kind'] == 'check', f"{trace['name']} is a {trace['kind']} trace; only check traces replay through the hook"
+        replay = CommandReplay(self.directory / 'replay', trace)
+        try:
+            self.check_replay(replay)
+        finally:
+            stop_daemons(replay.data)
 
     def check_replay(self, replay: 'CommandReplay') -> None:
         """Replays each event of replay's trace, and after each hook checks its guard and saved failures."""
@@ -124,6 +122,7 @@ class ModelPathsTests(unittest.TestCase):
                 state = engine.load_state(session)
             self.assertEqual(list(state.reports[0].failures), expected['failures'], (trace['name'], index))
 
+class ModelPathsTests(unittest.TestCase):
     def test_command_reader_uses_latest_complete_build(self) -> None:
         """Raw chunks select only the newest completed build and retain the next build's prefix."""
         for trace in TRACES:
@@ -134,6 +133,24 @@ class ModelPathsTests(unittest.TestCase):
                     else:
                         self.assertIsNotNone(report, trace['name'])
                         self.assertEqual(list(report.failures), trace['expected'][index]['failures'], trace['name'])
+
+
+def replay_test(trace: dict):
+    """The test method replaying trace, one a trace, so a parallel runner spreads the replays across its workers."""
+    assert trace['kind'] == 'check' and trace['name'], f'replay_test was given {trace!r}; give it a named check trace'
+
+    def replays_its_trace(case: TraceReplayCase) -> None:
+        case.replay_trace(trace)
+
+    replays_its_trace.__doc__ = f"The command hook follows the model through: {trace['name']}"
+    assert replays_its_trace.__doc__.endswith(trace['name']), f"the replay of {trace['name']} is documented as {replays_its_trace.__doc__!r}"
+    return replays_its_trace
+
+
+CommandHookReplayTests = type('CommandHookReplayTests', (TraceReplayCase,), {
+    f'test_command_hook_sequence_{number:03d}': replay_test(trace) for number, trace in enumerate(CHECK_TRACES)
+})
+assert len(CHECK_TRACES) > 0, f'model-traces.json has {len(CHECK_TRACES)} check traces among its {len(TRACES)}; regenerate it from the model'
 
 
 def reader_steps(trace: dict):

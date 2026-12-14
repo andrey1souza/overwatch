@@ -1,15 +1,9 @@
-"""Execute the scenarios that also generate the behavior documentation."""
+"""Execute the scenarios that also generate the behavior documentation, each as a test method of one case, so
+unittest and pytest both collect every one and a parallel runner spreads them across its workers."""
 import unittest
 
 from acceptance.catalog import SCENARIOS
-from acceptance.runner import scenario_suite
+from acceptance.runner import scenario_case
 
-
-def load_tests(_loader: unittest.TestLoader, tests: unittest.TestSuite, _pattern: str | None) -> unittest.TestSuite:
-    """unittest's load_tests protocol: adds every implemented catalog scenario to the tests found in this module."""
-    found = tests.countTestCases()
-    scenarios = scenario_suite(SCENARIOS)
-    assert scenarios.countTestCases() > 0, f"the catalog gave {scenarios.countTestCases()} runnable scenarios; implement at least one in tests/acceptance/catalog.py"
-    tests.addTests(scenarios)
-    assert tests.countTestCases() == found + scenarios.countTestCases(), f"{tests.countTestCases()} tests after adding {scenarios.countTestCases()} scenarios to {found}; addTests dropped some"
-    return tests
+GatingScenarioTests = scenario_case(SCENARIOS)
+assert unittest.TestLoader().getTestCaseNames(GatingScenarioTests), f"{GatingScenarioTests.__name__} has no test methods, as the catalog gave no runnable scenarios; implement at least one in tests/acceptance/catalog.py"
