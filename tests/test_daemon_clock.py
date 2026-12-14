@@ -1,11 +1,9 @@
-"""The daemon counts each watcher's timeout from the first work it sees, whichever client asks, and publishes it once."""
+"""The daemon counts each watcher's timeout from the launch of its watch command, or from the first work it sees after a build, whichever client asks, and publishes it once."""
 from __future__ import annotations
 
 import json
-import shutil
-import subprocess
-import sys
 import os
+import sys
 import tempfile
 import textwrap
 import threading
@@ -14,14 +12,18 @@ import unittest
 from pathlib import Path
 
 import paths
-import client
 import daemon
+from daemon_case import DaemonCase
 from daemons import eventually, pause, timed
 from running import TimedOut, timed_out_report
 from watching import Watching, cpu_clock, is_work
 
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so daemon imports by name"
 
+SILENT = """
+    import time
+    time.sleep(60)
+    """
 HANG = """
     import time
     while True:
@@ -58,6 +60,11 @@ CPU_TOLERANCE = 0.5
 STUB_SETTLE = 0.2
 STUB_TIMEOUT = 1.0
 STUB_LATE_CHECKS = 200
+SILENT_LIMIT = 2
+RESTART_LIMIT = 3
+BEFORE_RESTART = 1.5
+BEFORE_FRESH_LIMIT = 2.0
+LIMIT_SLACK = 1.0
 
 
 class LateWatcher:
@@ -92,40 +99,19 @@ class ExitedCommand:
         return 0
 
 
-class DaemonClockTests(unittest.TestCase):
-    def setUp(self) -> None:
-        """A git project whose .overwatch.json runs a watcher the test names, with only that watcher, and a short
-        private data directory, since a Unix socket's path is limited to about a hundred bytes."""
-        self.temporary = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temporary.cleanup)
-        self.project = (Path(self.temporary.name) / "project").resolve()
-        self.project.mkdir()
-        subprocess.run(["git", "init", "-q", str(self.project)], check=True)
-        self.data = Path(tempfile.mkdtemp(dir="/tmp", prefix="ow")).resolve()
-        self.addCleanup(shutil.rmtree, self.data)
-
+class DaemonClockTests(DaemonCase):
     def watching(self, source: str, timeout: float) -> None:
         """Makes source, a Python script, the project's watch command, with the given timeout."""
-        script = Path(self.temporary.name) / "watch.py"
+        script = Path(self.temporary.name) / "clock.py"
         script.write_text(textwrap.dedent(source))
-        override = {"name": "fixture", "argv": [sys.executable, str(script)], "summary": "^RESULT:.*$", "failed": "FAIL",
-                    "timeout": timeout, "watchers": {"zanity": {"enabled": False}, "git": {"enabled": False}}}
-        (self.project / ".overwatch.json").write_text(json.dumps(override))
+        self.override(argv=[sys.executable, str(script)], timeout=timeout)
         assert json.loads((self.project / ".overwatch.json").read_text())["timeout"] == timeout, f"the override lost its timeout {timeout}"
-
-    def serving(self) -> None:
-        """A daemon for the project on a thread of the test's, once its socket answers."""
-        threading.Thread(target=daemon.serve, args=(self.project, self.data, 30), daemon=True).start()
-        eventually(lambda: Path(client.socket_path(self.project, self.data)).exists(), bool)
 
     def generation(self) -> int:
         """How many reports the daemon's watchers have published, as a follower is told."""
         reply = daemon.ask(self.project, self.data, {"op": "changed", "since": 0, "wait": 0.2})
         assert isinstance(reply.get("generation"), int), f"the daemon gave no generation in {reply!r}"
         return reply["generation"]
-
-    def summaries(self, op: str) -> list[str]:
-        return [report.summary for report in daemon.latest(self.project, self.data, op)]
 
     def release(self, path: Path) -> None:
         """Lets the watch command that waits for path exit."""
@@ -139,9 +125,102 @@ class DaemonClockTests(unittest.TestCase):
         self.addCleanup(os.environ.__setitem__, "PATH", before)
         assert os.environ["PATH"] == "", "the PATH was not emptied"
 
+    def change_unwatched_file(self) -> None:
+        """Changes a file the watch command does not read."""
+        (self.project / "unwatched.txt").write_text("changed")
+        assert (self.project / "unwatched.txt").is_file(), "the unwatched file was not written"
+
+    def test_a_hung_watch_command_gets_one_published_timeout_that_every_request_reads(self) -> None:
+        self.watching(HANG, timeout=2)
+        self.serving(30)
+        self.assertEqual(self.generation(), 0)
+        first = self.settled()
+        second, seconds = timed(lambda: self.settled())
+        self.assertLess(seconds, 1.0)
+        self.assertEqual((first, second), (["timed out after 2s"], ["timed out after 2s"]))
+        self.assertEqual(self.generation(), 1)
+
+    def test_a_change_during_a_build_does_not_restart_its_timeout_clock(self) -> None:
+        self.watching(PASS_THEN_TWO_BUILDS_OF_OUTPUT, timeout=3)
+        _, seconds = timed(lambda: (self.serving(30), eventually(self.generation, lambda generation: generation == 2, seconds=8)))
+        self.assertLess(seconds, SECOND_TIMEOUT_BY)
+        self.assertEqual(self.summaries(), ["timed out after 3s"])
+
+    def test_a_change_that_starts_no_work_starts_no_timeout_clock(self) -> None:
+        self.watching(PASS_THEN_IDLE, timeout=2)
+        self.serving(30)
+        eventually(self.generation, lambda generation: generation == 1)
+        self.change_unwatched_file()
+        pause(PAST_TIMEOUT)
+        self.assertEqual((self.generation(), self.summaries()), (1, ["RESULT: PASS"]))
+
+    def test_a_build_report_ends_the_timeout_clock(self) -> None:
+        self.watching(COMPILE_THEN_PASS, timeout=2)
+        self.serving(30)
+        eventually(self.generation, lambda generation: generation == 1)
+        pause(PAST_TIMEOUT)
+        self.assertEqual((self.generation(), self.summaries()), (1, ["RESULT: PASS"]))
+
+    def test_a_command_that_exits_with_no_report_after_its_timeout_leaves_the_timeout_standing(self) -> None:
+        release = Path(self.temporary.name) / "release"
+        self.watching(f"""
+            import time
+            from pathlib import Path
+            print("busy", flush=True)
+            while not Path({str(release)!r}).exists():
+                time.sleep(0.05)
+            """, timeout=1)
+        self.serving(30)
+        eventually(self.generation, lambda generation: generation == 1, seconds=8)
+        self.release(release)
+        pause(1.0)
+        reply = daemon.ask(self.project, self.data, {"op": "changed", "since": 0, "wait": daemon.FOLLOW_SECONDS})
+        self.assertEqual(([report["summary"] for report in reply["reports"]], reply["generation"]), (["timed out after 1s"], 1))
+
+    def test_a_sampler_that_fails_makes_every_request_say_so(self) -> None:
+        self.watching(PASS_THEN_IDLE, timeout=60)
+        self.without_ps()
+        self.serving(30)
+        pause(PAST_SAMPLE)
+        for request in ({"op": "latest"}, {"op": "settled"}, {"op": "changed", "since": 0, "wait": 0.5}, {"op": "check"},
+                        {"op": "event", "event": {}}, {"op": "follow", "event": {}, "since": 0, "wait": 0.5}, {"op": "other"}):
+            with self.subTest(request=request):
+                self.assertRegex(daemon.ask(self.project, self.data, request)["error"], r"^the daemon stopped timing checks: .*ps")
+
+    def test_a_silent_hang_gets_one_timeout_within_its_limit_that_two_clients_read(self) -> None:
+        self.watching(SILENT, timeout=SILENT_LIMIT)
+        first, seconds = timed(lambda: (self.serving(30), self.settled())[1])
+        second = self.summaries()
+        self.assertEqual((first, second, self.generation()), (["timed out after 2s"], ["timed out after 2s"], 1))
+        self.assertGreaterEqual(seconds, SILENT_LIMIT)
+        self.assertLess(seconds, SILENT_LIMIT + LIMIT_SLACK)
+
+    def test_a_watcher_restarted_on_a_settings_change_starts_with_a_fresh_clock(self) -> None:
+        def after_restart() -> None:
+            pause(BEFORE_FRESH_LIMIT)
+            self.assertEqual(self.generation(), 0)
+            eventually(self.generation, lambda generation: generation == 1, seconds=RESTART_LIMIT)
+
+        self.watching(SILENT, timeout=RESTART_LIMIT)
+        self.serving(30)
+        pause(BEFORE_RESTART)
+        self.override(settle=SILENT_LIMIT)
+        _, seconds = timed(lambda: (self.generation(), after_restart()))
+        self.assertGreaterEqual(seconds, RESTART_LIMIT)
+        self.assertEqual(self.summaries(), ["timed out after 3s"])
+
+
+class WatchingClockTests(unittest.TestCase):
+    def setUp(self) -> None:
+        """A directory for a watcher to run in, and one for a daemon's data, with no daemon running."""
+        self.temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temporary.cleanup)
+        self.project = Path(self.temporary.name).resolve()
+        assert self.project.is_dir(), f"{self.project} is not a directory"
+
     def wait_for(self, watcher: LateWatcher) -> None:
         """Waits as a client's request does, from now, until watcher settles or the wait's bound passes."""
-        daemon.Daemon(self.project, self.data).wait_until_settled([watcher], time.monotonic())
+        daemon.Daemon(self.project, self.project).wait_until_settled([watcher], time.monotonic())
 
     def sampled(self, steps: list[tuple[float, bool]]) -> Watching:
         """A watcher with a two second timeout, begun at 0, after a sample at each time, with output at those marked."""
@@ -158,42 +237,6 @@ class DaemonClockTests(unittest.TestCase):
     def process_seconds(self) -> float:
         """The CPU time this process has used, as Python counts it."""
         return time.process_time()
-
-    def change_unwatched_file(self) -> None:
-        """Changes a file the watch command does not read."""
-        (self.project / "unwatched.txt").write_text("changed")
-        assert (self.project / "unwatched.txt").is_file(), "the unwatched file was not written"
-
-    def test_a_hung_watch_command_gets_one_published_timeout_that_every_request_reads(self) -> None:
-        self.watching(HANG, timeout=2)
-        self.serving()
-        self.assertEqual(self.generation(), 0)
-        first = self.summaries("settled")
-        second, seconds = timed(lambda: self.summaries("settled"))
-        self.assertLess(seconds, 1.0)
-        self.assertEqual((first, second), (["timed out after 2s"], ["timed out after 2s"]))
-        self.assertEqual(self.generation(), 1)
-
-    def test_a_change_during_a_build_does_not_restart_its_timeout_clock(self) -> None:
-        self.watching(PASS_THEN_TWO_BUILDS_OF_OUTPUT, timeout=3)
-        _, seconds = timed(lambda: (self.serving(), eventually(self.generation, lambda generation: generation == 2, seconds=8)))
-        self.assertLess(seconds, SECOND_TIMEOUT_BY)
-        self.assertEqual(self.summaries("latest"), ["timed out after 3s"])
-
-    def test_a_change_that_starts_no_work_starts_no_timeout_clock(self) -> None:
-        self.watching(PASS_THEN_IDLE, timeout=2)
-        self.serving()
-        eventually(self.generation, lambda generation: generation == 1)
-        self.change_unwatched_file()
-        pause(PAST_TIMEOUT)
-        self.assertEqual((self.generation(), self.summaries("latest")), (1, ["RESULT: PASS"]))
-
-    def test_a_build_report_ends_the_timeout_clock(self) -> None:
-        self.watching(COMPILE_THEN_PASS, timeout=2)
-        self.serving()
-        eventually(self.generation, lambda generation: generation == 1)
-        pause(PAST_TIMEOUT)
-        self.assertEqual((self.generation(), self.summaries("latest")), (1, ["RESULT: PASS"]))
 
     def test_a_report_that_overtakes_a_sample_starts_no_clock_for_the_next_one(self) -> None:
         watcher = {"name": "fixture", "argv": ["true"], "summary": "^RESULT:.*$", "failed": "FAIL"}
@@ -233,32 +276,6 @@ class DaemonClockTests(unittest.TestCase):
         watching.sample(PAST_TIMEOUT + PAST_SAMPLE)
         self.assertEqual((watching.busy, watching.has_timed_out()), (True, False))
 
-    def test_a_command_that_exits_with_no_report_after_its_timeout_leaves_the_timeout_standing(self) -> None:
-        release = Path(self.temporary.name) / "release"
-        self.watching(f"""
-            import time
-            from pathlib import Path
-            print("busy", flush=True)
-            while not Path({str(release)!r}).exists():
-                time.sleep(0.05)
-            """, timeout=1)
-        self.serving()
-        eventually(self.generation, lambda generation: generation == 1, seconds=8)
-        self.release(release)
-        pause(1.0)
-        reply = daemon.ask(self.project, self.data, {"op": "changed", "since": 0, "wait": daemon.FOLLOW_SECONDS})
-        self.assertEqual(([report["summary"] for report in reply["reports"]], reply["generation"]), (["timed out after 1s"], 1))
-
-    def test_a_sampler_that_fails_makes_every_request_say_so(self) -> None:
-        self.watching(PASS_THEN_IDLE, timeout=60)
-        self.without_ps()
-        self.serving()
-        pause(PAST_SAMPLE)
-        for request in ({"op": "latest"}, {"op": "settled"}, {"op": "changed", "since": 0, "wait": 0.5}, {"op": "check"},
-                        {"op": "event", "event": {}}, {"op": "follow", "event": {}, "since": 0, "wait": 0.5}, {"op": "other"}):
-            with self.subTest(request=request):
-                self.assertRegex(daemon.ask(self.project, self.data, request)["error"], r"^the daemon stopped timing checks: .*ps")
-
     def test_a_watcher_whose_timeout_comes_after_the_longest_timeout_does_not_break_the_wait(self) -> None:
         late = LateWatcher()
         self.wait_for(late)
@@ -268,6 +285,7 @@ class DaemonClockTests(unittest.TestCase):
         self.assertEqual(cpu_clock("999999999", "00:00:07"), "00:00:07")
 
     @unittest.skipUnless(LINUX, "only Linux has /proc/<pid>/stat")
+
     def test_cpu_time_is_read_from_proc_to_the_tick(self) -> None:
         clock = cpu_clock(str(os.getpid()), "00:00:00")
         self.assertRegex(clock, r"^\d+\.\d\d$")
