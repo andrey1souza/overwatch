@@ -220,6 +220,12 @@ class DaemonClockTests(unittest.TestCase):
         watching.sample(PAST_TIMEOUT)
         self.assertEqual((watching.published(), watching.has_timed_out()), (0, False))
 
+    def test_a_sample_taken_before_a_build_began_counts_no_time_for_it(self) -> None:
+        watching = self.sampled([])
+        watching.begin(PAST_SAMPLE)
+        watching.sample(PAST_SAMPLE / 2)
+        self.assertEqual((watching.busy, watching.elapsed, watching.published()), (True, 0.0, 0))
+
     def test_a_command_that_exits_with_no_report_after_its_timeout_leaves_the_timeout_standing(self) -> None:
         release = Path(self.temporary.name) / "release"
         self.watching(f"""
