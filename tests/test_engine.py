@@ -34,61 +34,61 @@ class CodexHookTests(CodexHook):
         root = Path(client.data_root(str(self.data)))
         event = engine.Event("PreToolUse", "session-1", str(self.cwd), "Bash", {"command": "git status"})
         with engine.locked(engine.state_path(event, self.cwd, root), root):
-            output, _ = self.call("PreToolUse", tool_name="Bash", tool_input={"command": "git status"})
+            output, _ = self.send_hook("PreToolUse", tool_name="Bash", tool_input={"command": "git status"})
         self.assertEqual(output, {})
 
     def test_failure_notifies_once_but_completion_remains_guarded(self) -> None:
         result, count = self.configure()
         write(result, "RESULT: PASS")
-        self.assertEqual(self.call("SessionStart")[0], {})
+        self.assertEqual(self.send_hook("SessionStart")[0], {})
         write(result, "details\nRESULT: FAIL", "RESULT: PASS")
-        failed, _ = self.call("PostToolUse", tool_name="apply_patch")
+        failed, _ = self.send_hook("PostToolUse", tool_name="apply_patch")
         self.assertNotIn("decision", failed)
         self.assertIn("Full output:", failed["hookSpecificOutput"]["additionalContext"])
-        stopped, _ = self.call("Stop", stop_hook_active=False)
+        stopped, _ = self.send_hook("Stop", stop_hook_active=False)
         self.assertEqual(stopped["decision"], "block")
         self.assertIn("RESULT: FAIL", stopped["reason"])
         for event in ("UserPromptSubmit", "PostToolUse"):
-            self.assertEqual(self.call(event, stop_hook_active=False)[0], {})
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
+            self.assertEqual(self.send_hook(event, stop_hook_active=False)[0], {})
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
         self.assertEqual(read(count), "2")
 
     def test_timing_changes_do_not_repeat_a_failure(self) -> None:
         result, _ = self.configure()
         write(result, "RESULT: PASS")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         write(result, "RESULT: FAIL in 0.01s", "RESULT: PASS")
-        self.assertIn("systemMessage", self.call("Stop")[0])
+        self.assertIn("systemMessage", self.send_hook("Stop")[0])
         write(result, "RESULT: FAIL in 0.02s", "RESULT: FAIL in 0.01s")
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
 
     def test_existing_failure_stays_quiet(self) -> None:
         result, _ = self.configure()
         write(result, "RESULT: FAIL")
-        started = self.call("SessionStart")[0]
+        started = self.send_hook("SessionStart")[0]
         self.assertNotIn("decision", started)
         self.assertIn("inherited backlog", started["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.call("Stop")[0], {})
+        self.assertEqual(self.send_hook("Stop")[0], {})
 
     def test_stop_continuation_does_not_consume_a_new_failure_guard(self) -> None:
         result, _ = self.configure()
         write(result, "RESULT: PASS")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         write(result, "RESULT: FAIL", "RESULT: PASS")
-        self.assertEqual(self.call("Stop", stop_hook_active=True)[0]["decision"], "block")
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop", stop_hook_active=True)[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
 
     def test_summary_only_backlog_blocks_only_when_error_counts_increase(self) -> None:
         result, _ = self.configure()
         write(result, "RESULT: FAIL 10000 errors")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         write(result, "RESULT: FAIL 9999 errors", "RESULT: FAIL 10000 errors")
-        self.assertEqual(self.call("PostToolUse")[0], {})
+        self.assertEqual(self.send_hook("PostToolUse")[0], {})
         write(result, "RESULT: FAIL 10001 errors", "RESULT: FAIL 9999 errors")
-        self.assertNotIn("decision", self.call("PostToolUse")[0])
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
+        self.assertNotIn("decision", self.send_hook("PostToolUse")[0])
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
 
     def test_another_new_issue_gets_its_own_stop_guard(self) -> None:
         first = fixture_report(failed=True, failures=("legacy",), summary="1 failed")
@@ -119,11 +119,11 @@ class CodexHookTests(CodexHook):
     def test_saved_state_of_another_shape_starts_the_session_afresh(self) -> None:
         result, count = self.configure()
         write(result, "RESULT: PASS")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         [state] = [path for path in self.data.glob("*.json") if not path.name.endswith(".baseline.json")]
         saved = read(state)
         write(state, json.dumps({"reports": [{"name": "fixture", "failed": "yes"}]}), saved)
-        self.assertEqual(self.call("PostToolUse", tool_name="apply_patch")[0], {})
+        self.assertEqual(self.send_hook("PostToolUse", tool_name="apply_patch")[0], {})
         self.assertEqual(read(count), "2")
 
     def test_large_legacy_baseline_is_compact_and_inspectable(self) -> None:
@@ -132,7 +132,7 @@ class CodexHookTests(CodexHook):
         self.assertLess(len(context), 1000)
         self.assertIn("10000 named issues", context)
         self.assertNotIn("decision", started)
-        self.assertEqual(self.call("Stop")[0], {})
+        self.assertEqual(self.send_hook("Stop")[0], {})
         check = json.loads(read(inventory))["checks"][0]
         self.assertEqual(len(check["failures"]), 10_000)
         self.assertIn("TestCase9999", read(Path(check["log"])))
@@ -153,31 +153,31 @@ class CodexHookTests(CodexHook):
         snapshot = read(inventory)
         self.tool("go", "\n".join([*failures, "--- FAIL: TestNew (0.00s)", "FAIL"]), 1, ("\n".join([*failures, "FAIL"]), 1))
         write(self.cwd / "edit.txt", "new change")
-        changed = self.call("PostToolUse")[0]
+        changed = self.send_hook("PostToolUse")[0]
         self.assertNotIn("decision", changed)
         self.assertIn("TestNew", changed["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
         self.tool("go", "\n".join([*failures[100:], "--- FAIL: TestNew (0.00s)", "FAIL"]), 1,
                   ("\n".join([*failures, "--- FAIL: TestNew (0.00s)", "FAIL"]), 1))
         write(self.cwd / "edit.txt", "legacy cleanup", "new change")
-        self.assertEqual(self.call("PostToolUse")[0], {})
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("PostToolUse")[0], {})
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
         self.assertEqual(read(inventory), snapshot)
 
     def test_changed_workspace_reruns_and_reports_recovery(self) -> None:
         result, count = self.configure()
         write(result, "RESULT: PASS")
-        self.call("SessionStart", source="startup")
+        self.send_hook("SessionStart", source="startup")
         write(result, "RESULT: FAIL", "RESULT: PASS")
-        self.call("PostToolUse")
+        self.send_hook("PostToolUse")
 
         write(result, "RESULT: PASS", "RESULT: FAIL")
-        recovered, _ = self.call("PostToolUse", tool_name="apply_patch")
+        recovered, _ = self.send_hook("PostToolUse", tool_name="apply_patch")
         self.assertIn("green again", recovered["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(read(count), "3")
 
-        stopped, _ = self.call("Stop", stop_hook_active=False)
+        stopped, _ = self.send_hook("Stop", stop_hook_active=False)
         self.assertEqual(stopped, {})
         self.assertEqual(read(count), "3")
 
@@ -185,18 +185,18 @@ class CodexHookTests(CodexHook):
         result, count = self.configure(watch=True)
         write(result, "RESULT: PASS")
 
-        output, _ = self.call("SessionStart", source="startup")
+        output, _ = self.send_hook("SessionStart", source="startup")
         self.assertEqual(output, {})
         self.assertEqual(read(count), "1")
 
     def test_enabled_false_runs_nothing(self) -> None:
         write(self.cwd / ".overwatch.json", json.dumps({"enabled": False}))
-        output, _ = self.call("SessionStart", source="startup")
+        output, _ = self.send_hook("SessionStart", source="startup")
         self.assertEqual(output, {})
 
     def test_invalid_override_warns_without_blocking_codex(self) -> None:
         write(self.cwd / ".overwatch.json", "not json")
-        output, _ = self.call("Stop", stop_hook_active=False)
+        output, _ = self.send_hook("Stop", stop_hook_active=False)
         self.assertIn("systemMessage", output)
         self.assertNotIn("decision", output)
 
@@ -207,7 +207,7 @@ class CodexHookTests(CodexHook):
         self.tool("cargo", "test tests::adds ... ok\ntest result: ok. 1 passed", 0)
 
         self.start_passing_session()
-        started, _ = self.call("PostToolUse")
+        started, _ = self.send_hook("PostToolUse")
         self.assertEqual(started["systemMessage"], "Overwatch: go ✗ 1 failed: TestAdd")
         self.assertIn("Failing: `TestAdd`.", started["hookSpecificOutput"]["additionalContext"])
 
@@ -221,7 +221,7 @@ class CodexHookTests(CodexHook):
             write(script, barrier_script(self.bin / f"{name}.started", self.bin / f"{other}.started", output))
             script.chmod(0o755)
 
-        started, _ = self.call("SessionStart", source="startup")
+        started, _ = self.send_hook("SessionStart", source="startup")
         self.assertEqual(started, {})
 
     def test_a_language_the_root_lacks_is_checked_in_each_subproject(self) -> None:
@@ -234,7 +234,7 @@ class CodexHookTests(CodexHook):
         self.tool("cargo", "test result: ok. 1 passed", 0)
 
         self.start_passing_session()
-        started, _ = self.call("PostToolUse")
+        started, _ = self.send_hook("PostToolUse")
         self.assertEqual(started["systemMessage"], "Overwatch: go services/api ✗ 1 failed: TestAdd")
         self.assertIn("`go test ./...` in `services/api` failed", started["hookSpecificOutput"]["additionalContext"])
         self.assertEqual(Path(read(self.bin / "go.cwd").strip()).resolve(), (self.cwd / "services/api").resolve())
@@ -245,7 +245,7 @@ class CodexHookTests(CodexHook):
         self.tool("gotestsum", "=== FAIL: . TestAdd (0.00s)\n\nDONE 2 tests, 1 failure in 0.184s", 1)
 
         self.start_passing_session()
-        started, _ = self.call("PostToolUse")
+        started, _ = self.send_hook("PostToolUse")
         self.assertEqual(started["systemMessage"], "Overwatch: go ✗ 2 tests, 1 failure in 0.184s: . TestAdd")
 
     def test_watchers_settings_configure_each_entry_by_name(self) -> None:
@@ -270,7 +270,7 @@ class CodexHookTests(CodexHook):
         write(self.bin / "cargo", guarded, original)
 
         self.start_passing_session()
-        started, _ = self.call("PostToolUse")
+        started, _ = self.send_hook("PostToolUse")
         self.assertEqual(started["systemMessage"], "Overwatch: rust ✗ 1 failed: tests::adds")
 
     def test_invalid_watchers_settings_name_the_field(self) -> None:
@@ -315,7 +315,7 @@ class CodexHookTests(CodexHook):
         self.tool("pytest", "FAILED tests/test_add.py::test_add - assert 10 == 11\n=== 1 failed, 2 passed in 0.03s ===", 1)
 
         self.start_passing_session()
-        started, _ = self.call("PostToolUse")
+        started, _ = self.send_hook("PostToolUse")
         self.assertEqual(started["systemMessage"], "Overwatch: python ✗ 1 failed, 2 passed in 0.03s: tests/test_add.py::test_add")
         self.assertIn("`pytest", started["hookSpecificOutput"]["additionalContext"])
         self.assertNotIn("`uv run", started["hookSpecificOutput"]["additionalContext"])
@@ -323,10 +323,10 @@ class CodexHookTests(CodexHook):
     def test_full_output_is_saved_without_truncation(self) -> None:
         result, _ = self.configure()
         write(result, "RESULT: PASS")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         output = "details\n" * 2000 + "RESULT: FAIL"
         write(result, output, "RESULT: PASS")
-        context = self.call("PostToolUse", tool_name="apply_patch")[0]["hookSpecificOutput"]["additionalContext"]
+        context = self.send_hook("PostToolUse", tool_name="apply_patch")[0]["hookSpecificOutput"]["additionalContext"]
         log = context.split("Full output: `")[1].split("`")[0]
         self.assertEqual(read(Path(log)), output)
 

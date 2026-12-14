@@ -166,7 +166,7 @@ class CodexHook(unittest.TestCase):
         assert not count.exists(), f"{count} exists before the fixture check ran; nothing but check.py should write it"
         return result, count
 
-    def call(self, event: str, **fields: object) -> tuple[dict[str, object], float]:
+    def send_hook(self, event: str, **fields: object) -> tuple[dict[str, object], float]:
         """Sends one hook event to the hook script, as Codex does, returning its output and how long it took. Only
         the test's fake tools and the system's default PATH are on PATH, so the hook runs only what the test gave it."""
         payload = {
@@ -205,7 +205,7 @@ class CodexHook(unittest.TestCase):
         for path in scripts:
             summary = PASSING_SUMMARIES.get(path.name, "")
             write(path, passing(summary), scripts[path])
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         for path, text in scripts.items():
             summary = PASSING_SUMMARIES.get(path.name, "")
             write(path, text, passing(summary))
@@ -218,7 +218,7 @@ class CodexHook(unittest.TestCase):
         write(self.cwd / "go.mod", "module legacy")
         failures = [f"--- FAIL: TestCase{i} (0.00s)" for i in range(LEGACY_FAILURES)]
         self.tool("go", "\n".join([*failures, "FAIL"]), 1)
-        started = self.call("SessionStart")[0]
+        started = self.send_hook("SessionStart")[0]
         inventories = list(self.data.glob("*.baseline.json"))
         assert len(inventories) == 1, f"the session saved inventories {inventories}; baseline_inventory should save one"
         assert "hookSpecificOutput" in started, f"the session start said nothing of the inherited backlog: {started}; check baseline_inventory's notice"

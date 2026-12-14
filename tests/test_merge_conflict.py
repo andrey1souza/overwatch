@@ -156,17 +156,17 @@ class MergeConflictTests(CodexHook):
         write(result, "RESULT: PASS")
         self.git("add", "-A")
         self.git("commit", "-qm", "init")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         unmerged = self.conflict(
             lambda cwd: write(cwd / "f.txt", BASE),
             lambda cwd: write(cwd / "f.txt", "theirs\n", BASE),
             lambda cwd: write(cwd / "f.txt", "ours\n", BASE),
         )
-        during, _ = self.call("PostToolUse", tool_name="Bash")
-        stopped_during, _ = self.call("Stop")
+        during, _ = self.send_hook("PostToolUse", tool_name="Bash")
+        stopped_during, _ = self.send_hook("Stop")
         self.git("merge", "--abort")
-        after, _ = self.call("PostToolUse", tool_name="Bash")
-        stopped_after, _ = self.call("Stop")
+        after, _ = self.send_hook("PostToolUse", tool_name="Bash")
+        stopped_after, _ = self.send_hook("Stop")
         self.assertEqual(unmerged, ["f.txt"])
         self.assertEqual(during, after)
         self.assertEqual(stopped_during, stopped_after)
@@ -181,12 +181,12 @@ class MergeConflictTests(CodexHook):
             lambda cwd: write(cwd / "f.txt", "theirs\n", BASE),
             lambda cwd: write(cwd / "f.txt", "ours\n", BASE),
         )
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         write(result, "RESULT: FAIL", "RESULT: PASS")
-        failed, _ = self.call("PostToolUse", tool_name="Bash")
+        failed, _ = self.send_hook("PostToolUse", tool_name="Bash")
         self.assertEqual(unmerged, ["f.txt"])
         self.assertIn("Full output:", failed["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
 
 
 if __name__ == "__main__":

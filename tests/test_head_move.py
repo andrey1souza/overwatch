@@ -22,12 +22,12 @@ class HeadMoveTests(CodexHook):
         write(result, "RESULT: PASS")
         self.git("add", "-A")
         self.git("commit", "-qm", "init")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         write(result, "RESULT: FAIL", "RESULT: PASS")
         self.git("commit", "-qam", "break")
-        failed, _ = self.call("PostToolUse", tool_name="Bash")
+        failed, _ = self.send_hook("PostToolUse", tool_name="Bash")
         self.assertIn("Full output:", failed["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
 
     def test_a_checkout_that_moves_head_takes_a_fresh_baseline(self) -> None:
         result, _ = self.configure()
@@ -38,11 +38,11 @@ class HeadMoveTests(CodexHook):
         write(result, "RESULT: FAIL", "RESULT: PASS")
         self.git("commit", "-qam", "other")
         self.git("checkout", "-q", "-")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         self.git("checkout", "-q", "other")
-        moved, _ = self.call("PostToolUse", tool_name="Bash")
+        moved, _ = self.send_hook("PostToolUse", tool_name="Bash")
         self.assertIn("inherited backlog", moved["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.call("Stop")[0], {})
+        self.assertEqual(self.send_hook("Stop")[0], {})
 
     def squash_and_commit(self, command: str) -> dict[str, object]:
         """A branch that breaks the check, squash-merged and committed in one step that the hook is told ran
@@ -55,44 +55,44 @@ class HeadMoveTests(CodexHook):
         write(result, "RESULT: FAIL", "RESULT: PASS")
         self.git("commit", "-qam", "other")
         self.git("checkout", "-q", "-")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         self.git("merge", "-q", "--squash", "other")
         self.git("commit", "-qm", "squash other")
-        answer, _ = self.call("PostToolUse", tool_name="Bash", tool_input={"command": command})
+        answer, _ = self.send_hook("PostToolUse", tool_name="Bash", tool_input={"command": command})
         assert read(result).startswith("RESULT: FAIL"), f"{result} reads {read(result)!r}; the squash brings in the failure"
         return answer
 
     def test_a_squash_merge_committed_in_the_same_step_takes_a_fresh_baseline(self) -> None:
         answer = self.squash_and_commit("git merge --squash other && git commit -m squash")
         self.assertIn("inherited backlog", answer["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.call("Stop")[0], {})
+        self.assertEqual(self.send_hook("Stop")[0], {})
 
     def test_a_commit_message_that_names_a_merge_is_still_a_commit(self) -> None:
         answer = self.squash_and_commit('git commit -m "merge other"')
         self.assertIn("Full output:", answer["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.call("Stop")[0]["decision"], "block")
+        self.assertEqual(self.send_hook("Stop")[0]["decision"], "block")
 
     def test_a_squash_merge_inside_bash_dash_c_takes_a_fresh_baseline(self) -> None:
         answer = self.squash_and_commit('bash -lc "git merge --squash other && git commit -m squash"')
         self.assertIn("inherited backlog", answer["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.call("Stop")[0], {})
+        self.assertEqual(self.send_hook("Stop")[0], {})
 
     def test_a_squash_merge_in_a_subshell_takes_a_fresh_baseline(self) -> None:
         answer = self.squash_and_commit("(git merge --squash other && git commit -m squash)")
         self.assertIn("inherited backlog", answer["hookSpecificOutput"]["additionalContext"])
-        self.assertEqual(self.call("Stop")[0], {})
+        self.assertEqual(self.send_hook("Stop")[0], {})
 
     def test_a_commit_between_two_edits_leaves_the_second_failure_new(self) -> None:
         result, _ = self.configure()
         write(result, "RESULT: PASS")
         self.git("add", "-A")
         self.git("commit", "-qm", "init")
-        self.call("SessionStart")
+        self.send_hook("SessionStart")
         write(result, "RESULT: PASS again", "RESULT: PASS")
         self.git("commit", "-qam", "still green")
-        self.assertEqual(self.call("PostToolUse", tool_name="Bash", tool_input={"command": "git commit -qam x"})[0], {})
+        self.assertEqual(self.send_hook("PostToolUse", tool_name="Bash", tool_input={"command": "git commit -qam x"})[0], {})
         write(result, "RESULT: FAIL", "RESULT: PASS again")
-        failed, _ = self.call("PostToolUse", tool_name="Edit")
+        failed, _ = self.send_hook("PostToolUse", tool_name="Edit")
         self.assertIn("Full output:", failed["hookSpecificOutput"]["additionalContext"])
 
     def test_commands_that_bring_in_files_are_told_from_commits(self) -> None:
