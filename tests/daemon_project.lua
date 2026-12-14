@@ -40,13 +40,17 @@ function M.new(override, is_git)
   return setmetatable(project, { __index = M })
 end
 
+--- What zanity check . --watch --json prints for a run with one warning, and for a clean run.
+local ZANITY_WARNING = '{"findings":[{"path":"build.zig","line":1,"column":1,"severity":"warning","rule":"dead-symbol","message":"Nothing refers to this.","id":"0000000000000000000000000000000000000000000000000000000000000000"}],"totals":{"errors":0,"warnings":1,"files":1,"flagged":1,"skipped":0,"elapsed_ms":1}}\n'
+local ZANITY_CLEAN = '{"findings":[],"totals":{"errors":0,"warnings":0,"files":1,"flagged":0,"skipped":0,"elapsed_ms":1}}\n'
+
 --- Sets what the fake zig and zanity print next: zig fails naming each of primary, zanity warns when secondary has
 --- any, and writes build.zig, which marks the project as zig's, changed as the edit they check would change it.
 function M:set(primary, secondary)
   assert(type(primary) == 'table' and type(secondary) == 'table', ('set was given %s and %s'):format(vim.inspect(primary), vim.inspect(secondary)))
   local failing = vim.tbl_map(function(name) return BUILD_FAILING:format(name) end, primary)
   write(self.root .. '/zig', #primary > 0 and table.concat(failing) or BUILD_PASSING)
-  write(self.root .. '/zanity', #secondary > 0 and 'zanity: 0 errors, 1 warning in 1/1 files.\n' or 'zanity: checked 1 file, no issues found.\n')
+  write(self.root .. '/zanity', #secondary > 0 and ZANITY_WARNING or ZANITY_CLEAN)
   self.version = (self.version or 0) + 1
   write(self.dir .. '/build.zig', 'version ' .. self.version)
   assert(self.version >= 1, ('set counted version %d'):format(self.version))

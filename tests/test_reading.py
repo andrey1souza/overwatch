@@ -12,16 +12,6 @@ import discovery
 import reading
 import running
 
-# What `zanity check . --plain` prints for two findings: one record per finding, then the summary.
-ZANITY_FAILING = "".join(
-    f'path="calc.py"\tline={line}\tcolumn=5\tseverity="warning"\trule="{rule}"\tmessage="{message}"\tfix="Handle it."\t'
-    f'matching_total=null\tnext_offset=null\tedit_start=null\tedit_end=null\tedit_text=null\tid="{id}"\tclassification="unclassified"\n'
-    for line, rule, message, id in (
-        (1, "dead-symbol", "'f' is a function that nothing refers to.", "ba4ccb9f687bffd53f6f5176d8eb3ee6263cd74a332002b2b20408e3325566d4"),
-        (4, "swallowed-error", "This error handler does nothing.", "cdde7f46bc45c60ec4c5cab46a974f59403f54448133a3abefc633b26ce88853"),
-    )
-) + "zanity: 0 errors and 2 warnings in 1 of 1 file\n"
-
 # A watcher whose command prints one JSON object per run, as `zanity check . --watch --json` does.
 JSON_WATCHER: discovery.Watcher = {"name": "lint", "marker": "lint", "argv": ["lint", "--watch", "--json"], "format": "json"}
 SWALLOWED = {"path": "calc.py", "line": 4, "column": 5, "severity": "warning", "rule": "swallowed-error", "message": "This error handler does nothing.",
@@ -36,6 +26,15 @@ def json_run(findings: list[dict[str, object]], files: int = 1) -> str:
     return json.dumps({"findings": findings, "totals": totals}, separators=(",", ":"))
 
 
+# What `zanity check . --watch --json` prints for two findings into one pipe: its summary for people, from stderr,
+# then the run's record.
+ZANITY_FAILING = "zanity: 0 errors, 2 warnings in 1/1 file (12ms).\n" + json_run([
+    {"path": "calc.py", "line": 1, "column": 5, "severity": "warning", "rule": "dead-symbol", "message": "'f' is a function that nothing refers to.",
+     "id": "ba4ccb9f687bffd53f6f5176d8eb3ee6263cd74a332002b2b20408e3325566d4"},
+    SWALLOWED,
+]) + "\n"
+
+
 class ReadingTests(CodexHook):
     def test_colour_codes_are_read_through(self) -> None:
         output = "\x1b[0m\x1b[31mFAILED\x1b[0m | 1 passed | 1 failed\n\x1b[0m\x1b[38;5;12mWatcher\x1b[0m Test failed. Restarting..."
@@ -46,18 +45,18 @@ class ReadingTests(CodexHook):
 
     def test_zanity_names_each_finding_by_path_rule_and_id(self) -> None:
         zanity = next(checker for checker in discovery.CHECKERS if checker["name"] == "zanity")
-        self.assertIn("--plain", zanity["argv"])
+        self.assertEqual((zanity["argv"][-1], zanity.get("format")), ("--json", "json"))
         report = reading.read_report(zanity, ZANITY_FAILING)
-        assert report is not None, f"zanity's summary was not found in {ZANITY_FAILING!r}; check its summary pattern"
+        assert report is not None, f"zanity's run record was not found in {ZANITY_FAILING!r}; read it as a JSON run"
         self.assertEqual(report.failures, ("calc.py dead-symbol ba4ccb9f687b", "calc.py swallowed-error cdde7f46bc45"))
 
-    def test_a_zanity_summary_ending_in_how_long_the_check_took_is_read_as_the_run_it_ends(self) -> None:
+    def test_zanitys_verdict_comes_from_its_totals_however_its_summary_for_people_reads(self) -> None:
         zanity = next(checker for checker in discovery.CHECKERS if checker["name"] == "zanity")
         for took in ("42ms", "0.51s", "1m05s"):
             with self.subTest(took=took):
-                clean = reading.read_report(zanity, f"zanity: checked 235 files, skipped 1120 files, no issues found ({took}).\n")
-                failing = reading.read_report(zanity, f"zanity: 2 errors, 0 warnings in 1/235 files, skipped 1120 files ({took}).\n")
-                assert clean is not None and failing is not None, f"a zanity summary timed {took} was not read; check its summary pattern"
+                clean = reading.read_report(zanity, f"zanity: checked 1 file, no issues found ({took}).\n{json_run([])}\n")
+                failing = reading.read_report(zanity, f"zanity: 0 errors, 1 warning in 1/1 file ({took}).\n{json_run([SWALLOWED])}\n")
+                assert clean is not None and failing is not None, f"a zanity run beside a summary timed {took} was not read; read its run record"
                 self.assertEqual((clean.failed, failing.failed), (False, True))
 
     def test_a_json_run_is_read_from_its_totals_and_findings(self) -> None:

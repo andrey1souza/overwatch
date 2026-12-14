@@ -15,6 +15,17 @@ from paths import ROOT
 from .claude_steps import ClaudeSteps
 
 
+def zanity_run(warnings: int) -> str:
+    """One run as `zanity check . --watch --json` prints it, finding warnings warnings in the one file it checked; each
+    finding keeps its id from run to run, so a run with one more warning adds one new finding."""
+    assert 0 <= warnings < 100, f"zanity_run was asked for {warnings} warnings; give a small count"
+    findings = [{"path": "example.py", "line": index + 1, "column": 1, "severity": "warning", "rule": "dead-symbol",
+                 "message": "Nothing refers to this.", "id": f"{index:064x}"} for index in range(warnings)]
+    totals = {"errors": 0, "warnings": warnings, "files": 1, "flagged": 1 if warnings else 0, "skipped": 0, "elapsed_ms": 1}
+    assert len(findings) == totals["warnings"], f"the run lists {len(findings)} findings for {totals['warnings']} warnings"
+    return json.dumps({"findings": findings, "totals": totals}, separators=(",", ":")) + "\n"
+
+
 class AcceptanceWorld(ClaudeSteps, unittest.TestCase):
     def setUp(self) -> None:
         """An isolated git project with one Python file, a gate protecting git push and Publish, and a passing fake zanity."""
@@ -33,7 +44,7 @@ class AcceptanceWorld(ClaudeSteps, unittest.TestCase):
         self.source = self.project / "example.py"
         self.source.write_text("value = 1\n")
         self.result = self.project / "zanity-result.txt"
-        self.result.write_text("zanity: checked 1 file, no issues found.\n")
+        self.result.write_text(zanity_run(0))
         script = self.bin / "zanity"
         script.write_text(f"#!/bin/sh\ncat '{self.result}'\n")
         script.chmod(0o755)
@@ -85,7 +96,7 @@ class AcceptanceWorld(ClaudeSteps, unittest.TestCase):
     def new_warnings(self) -> None:
         """The session starts clean, then an edit brings 29 warnings."""
         started = self.hook("SessionStart")
-        self.result.write_text("zanity: 0 errors and 29 warnings in 1 of 1 files\n")
+        self.result.write_text(zanity_run(29))
         edited = self.hook("PostToolUse", tool_name="Edit")
         assert "decision" not in started, f"a clean session start was refused: {started}"
         assert "29 warnings" in json.dumps(edited), f"the edit that brought 29 warnings was not reported: {edited}"
@@ -145,7 +156,7 @@ class AcceptanceWorld(ClaudeSteps, unittest.TestCase):
 
     def report_success(self) -> None:
         """zanity passes again and the agent's check run reports it."""
-        self.fixture_write(self.result, "zanity: checked 1 file, no issues found.\n")
+        self.fixture_write(self.result, zanity_run(0))
         output = self.hook("PostToolUse", tool_name="Bash", tool_input={"command": "zanity check ."})
         assert "decision" not in output, f"a passing check run was refused: {output}"
         assert "29 warnings" not in json.dumps(output), f"a passing check run still reports the warnings: {output}"
@@ -158,7 +169,7 @@ class AcceptanceWorld(ClaudeSteps, unittest.TestCase):
 
     def inherited_warnings(self) -> None:
         """The session starts with 29 warnings already there."""
-        self.fixture_write(self.result, "zanity: 0 errors and 29 warnings in 1 of 1 files\n")
+        self.fixture_write(self.result, zanity_run(29))
         started = self.hook("SessionStart")
         assert "decision" not in started, f"the session start was refused: {started}"
         assert "inherited backlog" in json.dumps(started), f"the session start did not report the inherited backlog: {started}"
@@ -191,7 +202,7 @@ class AcceptanceWorld(ClaudeSteps, unittest.TestCase):
 
     def warnings_increase(self) -> None:
         """An edit takes the warnings from 29 to 30."""
-        self.fixture_write(self.result, "zanity: 0 errors and 30 warnings in 1 of 1 files\n")
+        self.fixture_write(self.result, zanity_run(30))
         output = self.hook("PostToolUse", tool_name="Edit")
         assert "decision" not in output, f"the edit itself was refused: {output}"
         assert "30 warnings" in json.dumps(output), f"the edit that added a warning was not reported: {output}"
@@ -222,9 +233,9 @@ class AcceptanceWorld(ClaudeSteps, unittest.TestCase):
 
     def break_and_commit_in_one_step(self) -> None:
         """One shell step brings 29 warnings and commits them."""
-        self.fixture_write(self.result, "zanity: 0 errors and 29 warnings in 1 of 1 files\n")
+        self.fixture_write(self.result, zanity_run(29))
         self.commit_everything("break the check")
-        assert "29 warnings" in self.fixture_read(self.result), f"{self.result} lost the 29 warnings the step brings"
+        assert self.fixture_read(self.result) == zanity_run(29), f"{self.result} lost the 29 warnings the step brings"
         self.responses = [self.hook("PostToolUse", tool_name="Bash"), self.hook("Stop")]
         assert len(self.responses) == 2, f"{len(self.responses)} answers for the step and the Stop attempt"
 
@@ -252,7 +263,7 @@ class AcceptanceWorld(ClaudeSteps, unittest.TestCase):
 
     def checker_cannot_run(self) -> None:
         """zanity's fake now exits 97 before printing anything."""
-        self.fixture_write(self.result, "zanity: checked 1 file, no issues found.\n")
+        self.fixture_write(self.result, zanity_run(0))
         self.fixture_write(self.bin / "zanity", "#!/bin/sh\nexit 97\n")
         assert os.access(self.bin / "zanity", os.X_OK), f"the fake zanity {self.bin / 'zanity'} is no longer executable"
         assert "exit 97" in self.fixture_read(self.bin / "zanity"), f"the fake zanity in {self.bin} still runs its checks"
@@ -267,4 +278,4 @@ class AcceptanceWorld(ClaudeSteps, unittest.TestCase):
         """Listing files left the saved report as it was, without rerunning zanity."""
         assert self.response == {}, f"listing files was answered {self.response}"
         state = json.loads(self.fixture_read(next(self.data.glob("*.json"))))["state"]
-        assert state["reports"][0]["summary"] == "zanity: 0 errors and 29 warnings in 1 of 1 files", f"the saved report changed to {state['reports'][0]['summary']}"
+        assert state["reports"][0]["summary"] == "0 errors, 29 warnings in 1/1 file", f"the saved report changed to {state['reports'][0]['summary']}"

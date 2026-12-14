@@ -126,10 +126,8 @@
     {
       "name": "zanity",
       "marker": "zanity",
-      "argv": ["zanity", "check", ".", "--watch", "--no-color", "--plain"],
-      "summary": "^zanity: (?:\\d+ errors?(?:,| and) \\d+ warnings? in .*|checked .*, no issues found(?: \\((?:\\d+ms|\\d+\\.\\d+s|\\d+m\\d{2}s)\\))?\\.?)$",
-      "failed": "\\b[1-9]\\d* (?:errors?|warnings?)\\b",
-      "failure": "^path=\"(.+?)\"\\tline=\\d+\\tcolumn=\\d+\\tseverity=\"\\w+\"\\trule=\"([^\"]+)\"\\t.*\\tid=\"([0-9a-f]{12})[0-9a-f]*\""
+      "argv": ["zanity", "check", ".", "--watch", "--no-color", "--json"],
+      "format": "json"
     },
     {
       "name": "git",

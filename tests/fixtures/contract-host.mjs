@@ -10,6 +10,10 @@ import { piHost, v1Host, v2Host, buildOutput } from './integration-model-host.mj
 import { stopDaemons } from './daemons.mjs'
 import { claudeHost } from './claude-host.mjs'
 
+/** What `zanity check . --watch --json` prints for a run with one warning, and for a clean run. */
+const ZANITY_WARNING = '{"findings":[{"path":"build.zig","line":1,"column":1,"severity":"warning","rule":"dead-symbol","message":"Nothing refers to this.","id":"0000000000000000000000000000000000000000000000000000000000000000"}],"totals":{"errors":0,"warnings":1,"files":1,"flagged":1,"skipped":0,"elapsed_ms":1}}\n'
+const ZANITY_CLEAN = '{"findings":[],"totals":{"errors":0,"warnings":0,"files":1,"flagged":0,"skipped":0,"elapsed_ms":1}}\n'
+
 const NAMES = { primary: 'zig', secondary: 'zanity' }
 
 function shellPath(path) {
@@ -62,7 +66,7 @@ function contractFiles(t, trace) {
     root, project, data, cleanup(fn) { dispose = fn },
     set(reports) {
       writeFileSync(join(root, 'primary'), buildOutput(reports.primary))
-      writeFileSync(join(root, 'secondary'), reports.secondary.length ? 'zanity: 0 errors, 1 warning in 1/1 files.\n' : 'zanity: checked 1 file, no issues found.\n')
+      writeFileSync(join(root, 'secondary'), reports.secondary.length ? ZANITY_WARNING : ZANITY_CLEAN)
       writeFileSync(join(project, 'build.zig'), `version ${++version}`)
     },
     hold() { rmSync(join(root, 'release'), { force: true }); rmSync(join(root, 'started'), { force: true }); writeFileSync(join(root, 'hold'), '') },

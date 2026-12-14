@@ -87,8 +87,9 @@ To keep timing tests to the full run, mark them, for example with `@pytest.mark.
 }
 ```
 
-In every project, whatever its marker, zanity runs beside the test watcher whenever `zanity` is on `PATH`, as `zanity check . --watch --no-color --plain` (zanity 0.1.12 or later).
-Any error or warning it reports counts as a failure, handed to the agent like a failing build, and the status line shows both results, for example `overwatch zig ✓ 4/4 steps succeeded; 48/48 tests passed · overwatch zanity ✓ checked 12 files, no issues found.`.
+In every project, whatever its marker, zanity runs beside the test watcher whenever `zanity` is on `PATH`, as `zanity check . --watch --no-color --json` (zanity 0.7.35 or later).
+overwatch reads each run from the JSON record zanity prints for it, taking the verdict from the run's totals and the failures from its findings, so a change to zanity's summary for people changes nothing.
+Any error or warning it reports counts as a failure, handed to the agent like a failing build, and the status line shows both results, for example `overwatch zig ✓ 4/4 steps succeeded; 48/48 tests passed · overwatch zanity ✓ checked 12 files, no issues found`.
 Codex, OpenCode, and Pi run the same command after a change, at the same time as each language's suite, and stop it after its first report.
 Add another checker to `checkers` in `watchers.json`, its `marker` naming the executable to look for on `PATH`.
 
