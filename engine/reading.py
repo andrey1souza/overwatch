@@ -79,7 +79,7 @@ def reads_runs(watcher: Watcher) -> bool:
 def run_record(line: str) -> dict[str, Any] | None:
     """The run a JSON watcher printed on line: an object of its findings, each naming its path, rule and id, and its
     totals, counting its errors, warnings, files and flagged files; None for any other line."""
-    assert isinstance(line, str), f"run_record was given {type(line).__name__}; give it a line of output"
+    assert line.startswith("{") and line.endswith("}"), f"run_record was given {line!r}; give it a line RECORD_LINE matched, stripped"
     assert "\n" not in line, f"run_record was given {line!r}, which spans lines; give it one line"
     try:
         record = json.loads(line)
