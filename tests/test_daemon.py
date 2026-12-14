@@ -99,7 +99,8 @@ class DaemonTests(unittest.TestCase):
         second.start()
         second.join(timeout=5)
         self.assertFalse(second.is_alive())
-        self.assertEqual(self.summaries(), eventually(self.summaries, lambda value: value == ["RESULT: FAIL"]))
+        settled = eventually(self.summaries, lambda value: value == ["RESULT: FAIL"])
+        self.assertEqual(self.summaries(), settled)
 
     def test_an_idle_daemon_stops_its_watchers_and_its_socket(self) -> None:
         thread = self.serving(idle=1)
