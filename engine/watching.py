@@ -277,7 +277,7 @@ class Watching:
             self.seen = activity
             if self.busy:
                 self.elapsed = now - self.began
-                if self.elapsed >= timeout:
+                if self.elapsed >= timeout and not self.exited():
                     command = command_line(self.watcher["argv"])
                     self.publish(timed_out_report(self.watcher, command, TimedOut(command, timeout, "")))
                     self.timed_out = True

@@ -84,6 +84,14 @@ class LateWatcher:
         return None
 
 
+class ExitedCommand:
+    """A command that has ended: it has a process id and an exit code."""
+    pid = 1
+
+    def poll(self) -> int:
+        return 0
+
+
 class DaemonClockTests(unittest.TestCase):
     def setUp(self) -> None:
         """A git project whose .overwatch.json runs a watcher the test names, with only that watcher, and a short
@@ -204,6 +212,13 @@ class DaemonClockTests(unittest.TestCase):
         for now in (1.0, 2.0, 3.0):
             watching.sample(now)
         self.assertEqual((watching.busy, watching.published()), (False, 1))
+
+    def test_a_sample_publishes_no_timeout_for_a_command_that_has_exited_before_follow_clears_busy(self) -> None:
+        watching = self.sampled([])
+        watching.process, watching.thread = ExitedCommand(), threading.current_thread()
+        self.assertEqual((watching.busy, watching.exited()), (True, True))
+        watching.sample(PAST_TIMEOUT)
+        self.assertEqual((watching.published(), watching.has_timed_out()), (0, False))
 
     def test_a_command_that_exits_with_no_report_after_its_timeout_leaves_the_timeout_standing(self) -> None:
         release = Path(self.temporary.name) / "release"
