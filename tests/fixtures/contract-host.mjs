@@ -89,7 +89,7 @@ function codexHost(project, check, session) {
   assert(typeof check === 'function', `Codex checker is ${typeof check}`)
   assert(contexts.length === 0, 'Codex context must start empty')
   return {
-    start: () => event('SessionStart'), read: () => event('PostToolUse', 'Edit'), notice: () => event('UserPromptSubmit'),
+    start: () => event('SessionStart'), read: () => event('PostToolUse', 'Edit'), readOnPrompt: () => event('UserPromptSubmit'),
     inspect: () => event('PreToolUse', 'Read'), repair: () => event('PreToolUse', 'Edit'),
     publish: async () => (await event('PreToolUse', 'Publish')).hookSpecificOutput?.permissionDecision === 'deny',
     complete: async () => (await event('Stop')).decision === 'block',
@@ -120,14 +120,14 @@ class ContractRunner {
     this.outside = outside
     this.files.hold()
     this.files.set(this.trace.reports)
-    this.running = outside ? this.host.notice() : this.host.read()
+    this.running = outside ? this.host.readOnPrompt() : this.host.read()
     await this.files.waiting()
   }
 
   /** Reads the latest snapshot again through the hook that saw its change: the session's edit, or another process's. */
   reread() {
     assert(typeof this.host.read === 'function', `the ${this.trace.host} driver has no read`)
-    return this.outside ? this.host.notice() : this.host.read()
+    return this.outside ? this.host.readOnPrompt() : this.host.read()
   }
 
   request(event) {

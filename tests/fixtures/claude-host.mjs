@@ -145,7 +145,7 @@ function lifecycle(project, session, seen, { fire, fireSettled, settled }) {
     start: () => fireSettled('session.start', { cwd: project, surface: 'terminal', isInteractive: true }),
     // A result is read once the engine has answered the edit's PostToolUse, which waits for the check.
     read: () => fireSettled('tool.call', { tool: 'Edit', file_path: `${project}/build.zig`, old_string: 'a', new_string: 'b' }),
-    notice: () => startTurn('a person asks again', fireSettled),
+    readOnPrompt: () => startTurn('a person asks again', fireSettled),
     turn: () => startTurn('a person asks again'),
     correctionTurn: () => startTurn(seen.prompts.at(-1) ?? 'work'),
     startTurn: () => startTurn('work'),
