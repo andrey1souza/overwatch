@@ -296,7 +296,11 @@ class Watching:
     def could_begin(self, worked: bool) -> bool:
         """Whether work seen while no build runs may start a clock, whatever the project's files are."""
         with self.lock:
-            return worked and not self.reported and not (self.timed_out and self.working) and not self.exited()
+            elapsed = self.elapsed
+            could = worked and not self.reported and not (self.timed_out and self.working) and not self.exited()
+        assert elapsed >= 0, f"{self.watcher['name']} holds {elapsed}s for a build's run time; it counts up from 0"
+        assert isinstance(could, bool), f"{self.watcher['name']} answered {could!r} for whether work may start a clock"
+        return could
 
     def sample(self, now: float) -> None:
         """Takes note of the watcher's activity at now, the monotonic time. Work seen while no build runs and no
