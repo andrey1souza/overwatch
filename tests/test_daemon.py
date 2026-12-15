@@ -195,6 +195,19 @@ class DaemonTests(DaemonCase):
             watching.stop()
             self.assertFalse(watching.is_running())
 
+    def test_a_watcher_that_reported_says_it_gave_no_report_in_neither_order_of_its_commands(self) -> None:
+        silent = [sys.executable, "-c", "print('starting')"]
+        reporting = [sys.executable, "-c", "print('RESULT: PASS')"]
+        for order, baseline, argv in (("suite silent", silent, reporting), ("watch command silent", reporting, silent)):
+            with self.subTest(order):
+                watching = Watching({"name": "both", "baseline": baseline, "argv": argv, "summary": "^RESULT:.*$", "failed": "FAIL"}, self.project)
+                watching.start()
+                assert watching.thread is not None, "the watcher was started with no thread"
+                watching.thread.join(10)
+                self.assertFalse(watching.thread.is_alive())
+                self.assertIsNone(watching.gave_no_report())
+                self.assertIsNotNone(watching.latest())
+
     def test_a_watcher_stopped_during_its_full_suite_never_starts_its_watch_command(self) -> None:
         suite = {"name": "suite", "baseline": [sys.executable, "-c", "import time; print('running', flush=True); time.sleep(30)"],
                  "argv": [sys.executable, "-c", f"open({str(self.result)!r}, 'w').write('started')"],

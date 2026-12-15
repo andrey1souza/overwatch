@@ -134,7 +134,8 @@ class Watching:
             self.publish(ended)
         elif not reported:
             with self.lock:
-                self.unreported = unmatched(self.watcher, argv, output)
+                if self.report is None:
+                    self.unreported = unmatched(self.watcher, argv, output)
         assert process.returncode is not None, f"{argv[0]} has no exit code after wait"
 
     def publish(self, report: Report) -> None:
@@ -143,6 +144,7 @@ class Watching:
         with self.lock:
             self.report = report
             self.generation += 1
+            self.unreported = None
         assert self.report is report, f"{self.watcher['name']} did not keep the report just published"
 
     def published(self) -> int:
