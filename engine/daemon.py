@@ -180,7 +180,8 @@ class Daemon:
                 break
             time.sleep(TICK_SECONDS)
             # A client waiting here is still following, so the daemon does not stop for want of one.
-            self.asked = time.monotonic()
+            with self.counting:
+                self.asked = time.monotonic()
         generation = self.generation()
         assert generation >= 0, f"the watchers have published {generation} reports"
         return generation, unreadable
@@ -337,7 +338,9 @@ class Daemon:
         for _ in range(int((longest + max(settles, default=0.0)) / sample) + 2):
             time.sleep(sample)
             # A client waiting here is still asking, so the daemon does not stop for want of one.
-            self.asked = now = time.monotonic()
+            now = time.monotonic()
+            with self.counting:
+                self.asked = now
             settled, timed_out = set(), set()
             for index, each in enumerate(watchings):
                 activity = each.activity()

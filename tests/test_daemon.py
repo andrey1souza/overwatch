@@ -22,6 +22,24 @@ from watching import Watching
 
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so daemon imports by name"
 
+class WatchedDaemon(daemon.Daemon):
+    """A daemon that notes, each time asked is written after it was built, whether it held its counting lock."""
+
+    def __init__(self, project: Path, root: Path) -> None:
+        self.held: list[bool] = []
+        super().__init__(project, root)
+
+    @property
+    def asked(self) -> float:
+        return self.moment
+
+    @asked.setter
+    def asked(self, value: float) -> None:
+        if hasattr(self, "counting"):
+            self.held.append(self.counting.locked())
+        self.moment = value
+
+
 class DaemonTests(DaemonCase):
     def will_report(self, result: str) -> None:
         """Sets what a watcher given by watch_with prints as its result, its next time."""
@@ -207,6 +225,19 @@ class DaemonTests(DaemonCase):
                 self.assertFalse(watching.thread.is_alive())
                 self.assertIsNone(watching.gave_no_report())
                 self.assertIsNotNone(watching.latest())
+
+    def stop_watchers(self, watched: daemon.Daemon) -> None:
+        """Stops each watcher the daemon started."""
+        for each in watched.watchings:
+            each.stop()
+
+    def test_a_client_waiting_is_noted_as_the_latest_ask_only_under_the_daemons_lock(self) -> None:
+        watched = WatchedDaemon(self.project, self.data)
+        self.addCleanup(self.stop_watchers, watched)
+        watched.published_after(0, 0.1)
+        watched.wait_until_settled([], 0.0)
+        self.assertGreater(len(watched.held), 0)
+        self.assertNotIn(False, watched.held)
 
     def test_a_watcher_stopped_during_its_full_suite_never_starts_its_watch_command(self) -> None:
         suite = {"name": "suite", "baseline": [sys.executable, "-c", "import time; print('running', flush=True); time.sleep(30)"],
