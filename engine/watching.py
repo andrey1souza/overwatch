@@ -20,6 +20,7 @@ from workspace import fingerprint
 
 READ_CHUNK = 65_536
 WORK_CPU_SECONDS = 0.1
+FINGERPRINT_GAP_SECONDS = 2.0
 SECONDS_PER_DAY = 86_400
 PROC_STAT = "/proc/{pid}/stat"
 UTIME_FIELD = 11
@@ -76,6 +77,8 @@ class Watching:
         self.watcher = watcher
         self.project = project
         self.stamped: str | None = None
+        self.read_at = 0.0
+        self.reading = False
         # What the daemon knows this watcher by, among the project's: its name and the directory it runs in.
         self.key = key_of(watcher["name"], watcher.get("dir"))
         self.cwd = subproject(project, watcher.get("dir", ""))
@@ -162,6 +165,7 @@ class Watching:
         ends having printed none. A build it printed is not replaced by the exit of a run that already reported."""
         assert argv and all(isinstance(part, str) for part in argv), f"{self.watcher['name']} was asked to run {argv!r}; pass its command"
         env = {**os.environ, **self.watcher["env"]} if "env" in self.watcher else None
+        tree = self.tree()
         # Started under the lock, so stop either finds the process to end or keeps it from starting at all.
         with self.lock:
             if self.stopping:
@@ -173,7 +177,7 @@ class Watching:
                 self.failure = f"could not start {command_line(argv)}: {error}"
                 return
             self.process = process
-            self.begin(time.monotonic())
+            self.begin(time.monotonic(), tree)
         assert process.stdout is not None, f"{argv[0]} started without an output pipe; open it with stdout=PIPE"
         output = ""
         reported = False
@@ -227,13 +231,12 @@ class Watching:
         assert self.stamped is None or isinstance(self.stamped, str), f"{self.watcher['name']} holds {self.stamped!r} as the project's files; keep a fingerprint or None"
         return tree is None or self.stamped is None or tree != self.stamped
 
-    def begin(self, now: float, tree: str | None = None) -> None:
+    def begin(self, now: float, tree: str | None) -> None:
         """Starts the clock of a build at now, the monotonic time, noting tree, the fingerprint of the project's files
-        then; the files are read when tree is None."""
+        then, or None when git could not list them. The caller reads the files, so no lock is held while they are read."""
         assert now >= 0, f"{self.watcher['name']} began a build at {now}; the monotonic clock counts up from 0"
-        stamp = tree if tree is not None else self.tree()
         with self.lock:
-            self.busy, self.began, self.elapsed, self.stamped = True, now, 0.0, stamp
+            self.busy, self.began, self.elapsed, self.stamped = True, now, 0.0, tree
         assert self.busy and self.elapsed == 0.0, f"{self.watcher['name']} began a build with {self.elapsed}s already run"
 
     def publish(self, report: Report) -> None:
@@ -283,15 +286,24 @@ class Watching:
         assert running or processes == "", f"{self.watcher['name']} lists processes {processes!r} with no command running"
         return chunks, processes
 
+    def could_begin(self, worked: bool) -> bool:
+        """Whether work seen while no build runs may start a clock, whatever the project's files are."""
+        with self.lock:
+            return worked and not self.reported and not (self.timed_out and self.working) and not self.exited()
+
     def sample(self, now: float) -> None:
-        """Takes note of the watcher's activity at now, the monotonic time. The first work seen while no build runs
-        and no timeout stands starts the clock, and so does work after a sample that showed none, when the project's
-        files differ from when the last clock began; later work does not restart it. A build that runs as long as the
-        watcher's timeout is published once as a timeout report. A sample that a report overtook while it read is
-        dropped, since its activity is older than the report."""
+        """Takes note of the watcher's activity at now, the monotonic time. Work seen while no build runs and no
+        timeout stands starts the clock when the project's files differ from those the last clock began on, or the last
+        report came on; later work does not restart it. The files are read at the first sample that could start a clock,
+        and after that at most every FINGERPRINT_GAP_SECONDS while such samples go on, never with the lock held. A
+        build that runs as long as the watcher's timeout is published once as a timeout report. A sample that a report
+        overtook while it read is dropped, since its activity is older than the report."""
         published = self.published()
         activity = self.activity()
-        tree = None if self.busy or not is_work(self.seen, activity) else self.tree()
+        with self.lock:
+            eligible = not self.busy and self.could_begin(is_work(self.seen, activity))
+            due = eligible and (not self.reading or now - self.read_at >= FINGERPRINT_GAP_SECONDS)
+        tree = self.tree() if due else None
         timeout = seconds_of(self.watcher, "timeout", COMMAND_TIMEOUT)
         assert timeout > 0, f"{self.watcher['name']} has timeout {timeout}; give the seconds a build may run"
         with self.lock:
@@ -305,8 +317,11 @@ class Watching:
                     command = command_line(self.watcher["argv"])
                     self.publish(timed_out_report(self.watcher, command, TimedOut(command, timeout, "")))
                     self.timed_out = True
-            elif worked and not self.reported and not (self.timed_out and self.working) and self.tree_changed(tree) and not self.exited():
+            elif due and self.could_begin(worked) and self.tree_changed(tree):
                 self.begin(now, tree)
+            self.reading = eligible
+            if due:
+                self.read_at = now
             self.reported = False
             self.working = worked
         assert self.elapsed >= 0, f"{self.watcher['name']} has run a build for {self.elapsed}s; count up from 0"

@@ -16,7 +16,7 @@ import daemon
 from daemon_case import DaemonCase
 from daemons import eventually, pause, timed
 from running import TimedOut, timed_out_report
-from watching import Watching, cpu_clock, is_work
+from watching import FINGERPRINT_GAP_SECONDS, Watching, cpu_clock, is_work
 
 assert str(paths.ROOT / "engine") in sys.path, f"{paths.ROOT / 'engine'} is not on sys.path {sys.path}; paths puts engine/ there so daemon imports by name"
 
@@ -61,6 +61,9 @@ CPU_TOLERANCE = 0.5
 STUB_SETTLE = 0.2
 STUB_TIMEOUT = 1.0
 STUB_LATE_CHECKS = 200
+LOCK_WAIT = 0.5
+HEARTBEAT_TICK = 0.2
+HEARTBEAT_TICKS = 20
 SILENT_LIMIT = 2
 RESTART_LIMIT = 3
 BEFORE_RESTART = 1.5
@@ -231,7 +234,7 @@ class WatchingClockTests(unittest.TestCase):
         chunks, files = [0], [0]
         watching.activity = lambda: (chunks[0], "")
         watching.tree = lambda: str(files[0])
-        watching.begin(0.0)
+        watching.begin(0.0, watching.tree())
         for now, output, *edit in steps:
             chunks[0] += output
             files[0] += bool(edit)
@@ -269,7 +272,7 @@ class WatchingClockTests(unittest.TestCase):
 
     def test_a_sample_taken_before_a_build_began_counts_no_time_for_it(self) -> None:
         watching = self.sampled([])
-        watching.begin(PAST_SAMPLE)
+        watching.begin(PAST_SAMPLE, watching.tree())
         watching.sample(PAST_SAMPLE / 2)
         self.assertEqual((watching.busy, watching.elapsed, watching.published()), (True, 0.0, 0))
 
@@ -306,6 +309,45 @@ class WatchingClockTests(unittest.TestCase):
         for second in range(1, 6):
             watching.activity = lambda output=second: (output, "")
             watching.sample(float(second))
+        self.assertEqual((watching.busy, watching.published()), (False, 1))
+
+    def lock_is_free(self, watching: Watching) -> bool:
+        """Whether another thread can take the watcher's lock now."""
+        taken: list[bool] = []
+
+        def attempt() -> None:
+            taken.append(watching.lock.acquire(timeout=LOCK_WAIT))
+            if taken[0]:
+                watching.lock.release()
+
+        thread = threading.Thread(target=attempt)
+        thread.start()
+        thread.join()
+        return taken[0]
+
+    def test_the_project_files_are_read_with_no_lock_held(self) -> None:
+        watcher = {"name": "fixture", "argv": [sys.executable, "-c", "print('RESULT: PASS')"], "summary": "^RESULT:.*$", "failed": "FAIL"}
+        watching = Watching(watcher, self.project)
+        free: list[bool] = []
+        watching.tree = lambda: free.append(self.lock_is_free(watching)) or "files"
+        watching.thread = threading.current_thread()
+        watching.follow(watcher["argv"])
+        watching.process = None
+        watching.publish(timed_out_report(watcher, "fixture", TimedOut("fixture", 1, "")))
+        for tick in (1, 2):
+            watching.activity = lambda output=tick: (output, "")
+            watching.sample(float(tick))
+        self.assertEqual(free, [True, True])
+
+    def test_heartbeat_output_with_no_file_change_reads_the_files_once_in_a_while(self) -> None:
+        reads: list[str] = []
+        watching = self.sampled([])
+        watching.tree = lambda: reads.append("read") or "0"
+        watching.publish(timed_out_report(watching.watcher, "fixture", TimedOut("fixture", 1, "")))
+        for tick in range(1, HEARTBEAT_TICKS + 1):
+            watching.activity = lambda output=tick: (output, "")
+            watching.sample(tick * HEARTBEAT_TICK)
+        self.assertLessEqual(len(reads), 1 + int(HEARTBEAT_TICKS * HEARTBEAT_TICK / FINGERPRINT_GAP_SECONDS))
         self.assertEqual((watching.busy, watching.published()), (False, 1))
 
     def test_a_hang_that_keeps_printing_publishes_one_timeout(self) -> None:

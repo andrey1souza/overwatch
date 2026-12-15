@@ -41,7 +41,7 @@ class WatcherReplay:
         self.now = 0.0
         self.watching.activity = lambda: (self.chunks, "")
         self.watching.tree = lambda: str(self.files)
-        self.watching.begin(self.now)
+        self.watching.begin(self.now, self.watching.tree())
 
     def step(self, action: str) -> None:
         """Gives the daemon what the model's action does to the watcher: output, a build report, a change to the project's
