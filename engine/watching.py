@@ -225,8 +225,9 @@ class Watching:
         return tree
 
     def tree_changed(self, tree: str | None) -> bool:
-        """Whether tree, the fingerprint of the project's files, differs from the files when the last clock began. A tree
-        that could not be read counts as changed, so no clock is withheld for want of one."""
+        """Whether tree, the fingerprint of the project's files, differs from the files when the last clock began or
+        the last report that began none came. A tree that could not be read counts as changed, so no clock is withheld
+        for want of one."""
         assert tree is None or isinstance(tree, str), f"{self.watcher['name']} was given {tree!r} as the project's files; give a fingerprint or None"
         assert self.stamped is None or isinstance(self.stamped, str), f"{self.watcher['name']} holds {self.stamped!r} as the project's files; keep a fingerprint or None"
         return tree is None or self.stamped is None or tree != self.stamped
@@ -240,11 +241,17 @@ class Watching:
         assert self.busy and self.elapsed == 0.0, f"{self.watcher['name']} began a build with {self.elapsed}s already run"
 
     def publish(self, report: Report) -> None:
-        """Makes report this watcher's latest, ending the build and its clock."""
+        """Makes report this watcher's latest, ending the build and its clock. A report that came with no clock running,
+        as a rebuild that ended before the sampler saw it, notes the project's files as the ones it answers."""
         assert report.name == self.watcher["name"], f"{report.name} was published as {self.watcher['name']}'s report"
+        with self.lock:
+            clocked = self.busy
+        tree = None if clocked else self.tree()
         with self.lock:
             self.report = report
             self.generation += 1
+            if not clocked:
+                self.stamped = tree
             self.busy, self.reported, self.timed_out = False, True, False
         assert self.report is report, f"{self.watcher['name']} did not keep the report just published"
 

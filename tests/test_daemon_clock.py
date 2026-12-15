@@ -69,6 +69,9 @@ RESTART_LIMIT = 3
 BEFORE_RESTART = 1.5
 BEFORE_FRESH_LIMIT = 2.0
 LIMIT_SLACK = 1.0
+REBUILD_LIMIT = 2
+BEFORE_REBUILD = 1.5
+PAST_FALSE_TIMEOUT = 4.0
 
 
 class LateWatcher:
@@ -198,6 +201,36 @@ class DaemonClockTests(DaemonCase):
         self.assertEqual((first, second, self.generation()), (["timed out after 2s"], ["timed out after 2s"], 1))
         self.assertGreaterEqual(seconds, SILENT_LIMIT)
         self.assertLess(seconds, SILENT_LIMIT + LIMIT_SLACK)
+
+    def rebuilt(self, edit: bool) -> tuple[list[str], int]:
+        """The reports and their count after a watch command prints a second PASS at once, whether or not a file in the
+        project changed first, and then prints one heartbeat."""
+        trigger = Path(self.temporary.name) / "trigger"
+        self.watching(f"""
+            import time
+            from pathlib import Path
+            trigger = Path({str(trigger)!r})
+            print("RESULT: PASS", flush=True)
+            while not trigger.exists():
+                time.sleep(0.02)
+            print("RESULT: PASS", flush=True)
+            time.sleep(1.0)
+            print("heartbeat", flush=True)
+            time.sleep(60)
+            """, timeout=REBUILD_LIMIT)
+        self.serving(30)
+        pause(BEFORE_REBUILD)
+        if edit:
+            (self.project / "edit.txt").write_text("edit")
+        trigger.touch()
+        pause(PAST_FALSE_TIMEOUT)
+        return self.summaries(), self.generation()
+
+    def test_a_heartbeat_after_a_fast_rebuild_of_a_file_change_starts_no_clock(self) -> None:
+        self.assertEqual(self.rebuilt(edit=True), (["RESULT: PASS"], 2))
+
+    def test_a_heartbeat_after_a_rebuild_with_no_file_change_starts_no_clock(self) -> None:
+        self.assertEqual(self.rebuilt(edit=False), (["RESULT: PASS"], 2))
 
     def test_a_watcher_restarted_on_a_settings_change_starts_with_a_fresh_clock(self) -> None:
         def after_restart() -> None:
@@ -337,7 +370,7 @@ class WatchingClockTests(unittest.TestCase):
         for tick in (1, 2):
             watching.activity = lambda output=tick: (output, "")
             watching.sample(float(tick))
-        self.assertEqual(free, [True, True])
+        self.assertEqual(free, [True, True, True])
 
     def test_heartbeat_output_with_no_file_change_reads_the_files_once_in_a_while(self) -> None:
         reads: list[str] = []
@@ -349,6 +382,18 @@ class WatchingClockTests(unittest.TestCase):
             watching.sample(tick * HEARTBEAT_TICK)
         self.assertLessEqual(len(reads), 1 + int(HEARTBEAT_TICKS * HEARTBEAT_TICK / FINGERPRINT_GAP_SECONDS))
         self.assertEqual((watching.busy, watching.published()), (False, 1))
+
+    def test_output_after_an_edit_during_a_build_and_its_report_starts_a_clock(self) -> None:
+        files = [0]
+        watching = self.sampled([])
+        watching.tree = lambda: str(files[0])
+        files[0] += 1
+        watching.publish(timed_out_report(watching.watcher, "fixture", TimedOut("fixture", 1, "")))
+        watching.activity = lambda: (1, "")
+        watching.sample(1.0)
+        watching.activity = lambda: (2, "")
+        watching.sample(2.0)
+        self.assertEqual((watching.busy, watching.published()), (True, 1))
 
     def test_a_hang_that_keeps_printing_publishes_one_timeout(self) -> None:
         watching = self.sampled([(0.0, False), *[(float(second), True) for second in range(1, 11)]])
