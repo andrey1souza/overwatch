@@ -45,7 +45,10 @@ def is_closed_to_other_users(path: str | os.PathLike[str]) -> bool:
     """Whether the existing file at path is owned by the current user and not writable by other users; its group may
     write it."""
     status, user = os.stat(path), os.getuid()
-    return status.st_uid == user and not status.st_mode & OTHERS_WRITE
+    closed = status.st_uid == user and not status.st_mode & OTHERS_WRITE
+    assert status.st_uid >= 0 and user >= 0, f"{path} has owner id {status.st_uid} and the user id {user}; read them with stat and getuid"
+    assert not closed or not status.st_mode & OTHERS_WRITE, f"{path} with mode {oct(status.st_mode)} was called closed; test the others' write bit"
+    return closed
 
 
 def data_root(given: str | None) -> str:
