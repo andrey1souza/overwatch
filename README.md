@@ -240,6 +240,44 @@ Protected tools remain guarded.
 OpenCode and Pi use their before-tool hooks for protected actions.
 Reload the plugin after updating hook definitions; Codex may require renewed hook trust.
 
+### TCR mode
+
+`"mode": "tcr"` in the committed `.overwatch.json` makes the agent's edits follow test && commit || revert.
+Start the session in a clean working tree.
+
+At the first session start, TCR runs the checks on the clean tree.
+TCR stays off for the whole session, and the notice says why, in three cases: the tree has uncommitted changes, a check times out, or a check changes files.
+A resume or a compaction keeps that decision.
+Only the user turns TCR off, outside the session.
+
+After each editing call, TCR compares the workspace with HEAD.
+When they are equal, nothing happens.
+Otherwise the checks judge the change.
+Green: TCR commits every changed path as `tcr: <paths>`, and your git hooks run.
+Red: TCR discards the change and saves nothing, so the tracked files return to HEAD and the untracked files go. Files git ignores stay.
+The agent hears the reason and retries with a smaller step.
+
+Each of these is red, and the notice names it:
+
+- a check that newly fails, or a check that times out;
+- a path in conflict;
+- files that changed while the checks ran;
+- a change to `.overwatch.json`;
+- a commit that fails, for example a rejecting git hook.
+
+A git failure does not turn TCR off.
+The agent is told, and the next editing call judges the workspace again.
+A held `.git/index.lock` keeps a bad edit until the lock is gone.
+When git leaves paths behind after a discard, such as a nested repository, the notice names them.
+
+Limits:
+
+- A `git commit` inside one Bash call is not judged.
+- A person's edit in the agent's working tree is committed on green and lost on red, so give the agent its own worktree.
+- A file the agent creates and git does not ignore, such as `.env`, is committed on green.
+- Each judged edit waits for the checks and the `settle` time.
+- Neovim has no agent edits, so TCR does not apply there.
+
 ## Install
 
 ### Claude Code

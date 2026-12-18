@@ -27,7 +27,7 @@ export function take($: EngineInterface, state: State, output: Output) {
   const isCancelled = state.outbox.length < waiting && signature === null
   const text = output.hookSpecificOutput?.additionalContext
   if (text === undefined || text === '' || isCancelled) return
-  state.outbox = [...state.outbox, { text, isWaking: report?.waking === true, ...(report === undefined ? {} : { signature }) }]
+  state.outbox = [...state.outbox, { text, isWaking: report?.waking === true, ...(report === undefined || report.reverted ? {} : { signature }) }]
   schedule($, state)
   assert(state.outbox.at(-1)?.text === text, `taking ${JSON.stringify(text)} did not leave it last to send`)
 }

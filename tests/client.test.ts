@@ -118,3 +118,36 @@ test('an ended session stops following its daemon', async ($, on) => {
   expect(follows).toBeGreaterThan(0)
   expect(asked.filter(body => body.op === 'follow').length).toBe(follows)
 })
+
+const DISCARDED = 'overwatch: TCR discarded your last edit'
+const REVERT_ANSWER = { hookSpecificOutput: { hookEventName: 'PostToolUse', additionalContext: DISCARDED }, overwatch: { status: 'overwatch: failing', guarded: true, waking: true, signature: 'red', reverted: true } }
+const GREEN_ANSWER = { overwatch: { status: 'overwatch: passing', guarded: false, waking: false, signature: null } }
+
+test('a notice that TCR discarded the edit reaches the agent when a green answer follows within the quiet time', async ($, on) => {
+  const clock = mock.clock(on)
+  const appended: string[] = []
+  let edits = 0
+  on('process.run', () => ({ value: { ...LINKED, stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
+  on('http.fetch', async ($, e) => {
+    const body = JSON.parse(String(e.init?.body)) as Body
+    if (body.op === 'follow') await clock.sleep(30_000)
+    const answer = body.op === 'event' && body.event?.hook_event_name === 'PostToolUse' ? (edits++ === 0 ? REVERT_ANSWER : GREEN_ANSWER) : {}
+    return { value: { status: 200, ok: true, headers: {}, text: JSON.stringify(body.op === 'follow' ? { generation: 0, unchanged: true } : { output: answer }) } }
+  })
+  on('session.id', () => ({ value: 's1' }))
+  on('ui.status', () => ({ value: undefined }))
+  on('session.start', ($, e) => ({ cwd: e.cwd }))
+  on('session.end', ($, e) => ({ sessionId: e.sessionId }))
+  on('turn.start', ($, e) => ({ turnId: e.turnId }))
+  on('tool.call', () => ({ result: 'ok' }))
+  on('session.append', ($, e, next) => { appended.push(JSON.stringify(e.message)); return next(e) })
+  await $.session.start(start)
+  await $.turn.start({ text: 'edit', turnId: 't1' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.py', old_string: 'a', new_string: 'b' })
+  await $.tool.call({ tool: 'Edit', file_path: '/repo/a.py', old_string: 'b', new_string: 'c' })
+  await clock.advance(1000)
+  expect(appended).toEqual([expect.stringContaining(DISCARDED)])
+  const ending = $.session.end({ reason: 'prompt_input_exit', sessionId: 's1', resume: { id: 's1' } })
+  await clock.advance(1000)
+  await ending
+})

@@ -195,6 +195,29 @@ def failure_status(reports: list[Report]) -> str:
     return f"Overwatch: {summaries}"
 
 
+# What TCR adds to a failure it discarded the edit for.
+REVERTED = ("overwatch TCR discarded your last change: the tracked files are back as the last commit had them, and the files "
+            "it created are gone. Files git ignores were not touched. Nothing was saved. Retry with a smaller step that keeps the checks passing.")
+
+# What TCR adds to a failure it discarded the edit for, when git left some paths in the workspace.
+REVERTED_PARTLY = ("overwatch TCR discarded your last change, but git left these paths in the workspace: {}. TCR judges them at the "
+                   "next tool call. Nothing was saved. Retry with a smaller step that keeps the checks passing.")
+
+# What TCR tells the agent when git failed and TCR could not act.
+GIT_FAILED = "overwatch TCR could not finish with git: {}. Nothing was lost. TCR judges the workspace again at the next tool call."
+
+def tcr_off(reason: str) -> str:
+    """Tells the agent TCR neither commits nor discards in this session, and why."""
+    assert reason, "TCR is off for a reason; say it"
+    text = f"overwatch TCR is off for this session: {reason}."
+    assert text.startswith("overwatch TCR is off") and reason in text, f"the notice {text!r} lost its reason"
+    return text
+
+
+# What TCR adds when a check ran out of time: it counts as red.
+SLOW = "Timed out: {}. A check that does not report within its timeout counts as red, so TCR discarded the change. TCR needs checks that finish fast."
+
+
 def recovery_message(reports: tuple[Report, ...]) -> str:
     """Tells the agent the checks pass again, with each one's summary."""
     summaries = " · ".join(f"overwatch {report.name} ✓ {SUMMARY_DECORATION.sub('', report.summary)}" for report in reports)

@@ -19,7 +19,7 @@ export type Output = {
   decision?: string
   reason?: string
   hookSpecificOutput?: { additionalContext?: string; permissionDecision?: string; permissionDecisionReason?: string }
-  overwatch?: { status: string | null; guarded: boolean; waking: boolean; signature?: string | null }
+  overwatch?: { status: string | null; guarded: boolean; waking: boolean; signature?: string | null; reverted?: boolean }
 }
 
 /** The daemon of the git repository holding cwd, started when none runs; undefined outside one; why not, when it cannot be reached. */

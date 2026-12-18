@@ -28,6 +28,7 @@ from dataclasses import asdict, replace
 from typing import Any
 
 import client
+import tcr
 from gating import PolicyError, brings_in_files, protected_checks, read_gate, tool_command
 from triage import InventoryError, parse_check, parse_inventory
 from records import TIMED_OUT, Checking, Event, Read, First, Report, Session, Settled, State, Step, digest_of
@@ -246,12 +247,13 @@ def process_event(event: Event, root: Path, settled: Settled | None = None, repo
         edit = event.hook_event_name == "PostToolUse" and event.tool_name in EDITING_TOOLS
         command = tool_command(event.tool_input) if event.hook_event_name == "PostToolUse" else ""
         read = checked_state(session, cwd, Checking(Step(edit, command), settled=settled))
-        current = read.current
-        output = report_output(event, read, session)
+        verdict = tcr.judged(event, EDITING_TOOLS, cwd, read)
+        current = verdict.state
+        output = tcr.with_verdict(report_output(event, tcr.unheard(read, verdict), session), event.hook_event_name, verdict)
         if event.hook_event_name == "SessionStart" and event.integration == "opencode1":
             current = replace(current, told=read.old.told)
         save_state(session, current)
-    assert current.fingerprint is not None, f"state for {cwd} has no fingerprint; checked_state must record one"
+    assert read.current.fingerprint is not None, f"state for {cwd} has no fingerprint; checked_state must record one"
     assert session.state.exists(), f"no state was saved for {cwd} at {session.state}; save_state must write it"
     return output
 
