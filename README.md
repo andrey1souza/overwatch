@@ -246,7 +246,8 @@ Reload the plugin after updating hook definitions; Codex may require renewed hoo
 Start the session in a clean working tree.
 
 At the first session start, TCR runs the checks on the clean tree.
-TCR stays off for the whole session, and the notice says why, in three cases: the tree has uncommitted changes, a check times out, or a check changes files.
+TCR stays off for the whole session when the tree has uncommitted changes, git has no name and email to commit with, a check times out, or a check changes files.
+The notice says why.
 A resume or a compaction keeps that decision.
 Only the user turns TCR off, outside the session.
 

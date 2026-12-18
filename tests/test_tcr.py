@@ -6,10 +6,12 @@ from __future__ import annotations
 
 from dataclasses import replace
 import json
+import os
 from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+import unittest.mock
 
 from codex_hook import CodexHook, read, write
 import paths
@@ -62,6 +64,8 @@ class TcrHookTests(CodexHook):
         runner = self.cwd / "check.py"
         old = read(runner)
         write(runner, old.replace(repr(str(result)), "'result.txt'"), old)
+        for key, value in (("user.name", "t"), ("user.email", "t@t"), ("commit.gpgsign", "false")):
+            run_git(self.cwd, ["config", key, value])
         self.git("add", "-A")
         self.git("commit", "-qm", "start")
         return self.cwd
@@ -196,6 +200,14 @@ class TcrActedTests(unittest.TestCase):
         remove_file(lock)
         self.assertTrue(tcr.acted(told.state, self.cwd).reverted)
         self.assertEqual(read(self.cwd / "base.txt"), "base")
+
+    def test_a_start_is_refused_when_git_has_no_name_and_email_to_commit_with(self) -> None:
+        for key in ("user.name", "user.email"):
+            run_git(self.cwd, ["config", "--unset", key])
+        run_git(self.cwd, ["config", "user.useConfigOnly", "true"])
+        with unittest.mock.patch.dict(os.environ, {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_SYSTEM": os.devnull}):
+            why = tcr.refusal(self.cwd)
+        self.assertIn("name and email", why or "")
 
     def test_a_renamed_file_is_committed_under_its_new_name(self) -> None:
         put(self.cwd / "a.c", "x")

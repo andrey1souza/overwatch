@@ -36,6 +36,10 @@ CONFIG_FILE = ".overwatch.json"
 # How the names of checks are joined in a notice.
 NAMES = ", "
 
+# The identities git asks for when it commits, and why TCR stays off when it lacks one: every green edit would fail to commit.
+IDENTITIES = ("GIT_AUTHOR_IDENT", "GIT_COMMITTER_IDENT")
+NO_IDENTITY = "git has no name and email to commit with, so no green edit could be committed; set user.name and user.email"
+
 # The status letters after which a porcelain entry is followed by the path the file came from: a rename and a copy.
 ORIGIN_FOLLOWS = "RC"
 
@@ -89,15 +93,31 @@ def is_conflicted(lines: list[str]) -> bool:
     return conflicted
 
 
+def missing_identities(cwd: Path) -> list[str]:
+    """The identities, author and committer, that git cannot give a name and email for in cwd."""
+    assert cwd.is_absolute(), f"missing_identities was given {cwd}; pass the repository's absolute path"
+    missing = []
+    for identity in IDENTITIES:
+        try:
+            git(cwd, ["var", identity])
+        except TcrError:
+            missing.append(identity)
+    assert set(missing) <= set(IDENTITIES), f"{missing} names an identity that was not asked for"
+    return missing
+
+
 def refusal(cwd: Path) -> str | None:
-    """Why TCR cannot start in cwd, or None: it needs no change that a revert would discard."""
+    """Why TCR cannot start in cwd, or None: it needs no change that a revert would discard, and a git identity to
+    commit with."""
     assert cwd.is_absolute(), f"refusal was given {cwd}; pass the repository's absolute path"
     try:
         dirty = [line[STATUS_WIDTH:] for line in status(cwd)]
     except TcrError as error:
         return str(error)
     assert all(dirty), f"the status of {cwd} named an empty path"
-    return f"the workspace has uncommitted changes ({', '.join(dirty[:SUBJECT_PATHS])}), which a revert would discard" if dirty else None
+    if dirty:
+        return f"the workspace has uncommitted changes ({', '.join(dirty[:SUBJECT_PATHS])}), which a revert would discard"
+    return NO_IDENTITY if missing_identities(cwd) else None
 
 
 def commit(cwd: Path, paths: list[str]) -> None:
