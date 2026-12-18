@@ -254,7 +254,8 @@ After each editing call, TCR compares the workspace with HEAD.
 When they are equal, nothing happens.
 Otherwise the checks judge the change.
 Green: TCR commits every changed path as `tcr: <paths>`, and your git hooks run.
-Red: TCR discards the change and saves nothing, so the tracked files return to HEAD and the untracked files go. Files git ignores stay.
+Red: TCR discards the change and saves nothing, so the tracked files return to HEAD and the untracked files go.
+Files git ignores stay.
 The agent hears the reason and retries with a smaller step.
 
 Each of these is red, and the notice names it:
